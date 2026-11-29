@@ -28,7 +28,7 @@ ffprobe -version
 
 ```bash
 # Python
-python -m pip install -r pipeline/requirements.txt
+python -m pip install -r requirements.txt
 python -m playwright install chromium
 
 # Remotion
@@ -60,7 +60,7 @@ python pipeline/build.py "https://www.threads.net/@user/post/XXXX" video_001
 python pipeline/build.py manual://local video_001 --manual
 ```
 
-Cờ hữu ích: `--max-comments 6`, `--state threads_state.json`, `--post-voice`, `--comment-voice`, `--gap 0.4`.
+Cờ hữu ích: `--max-comments 6`, `--state data/threads_state.json` (mặc định), `--min-likes`, `--target-duration 115`, `--post-voice`, `--comment-voice`, `--gap 0.4`.
 
 **Merge an toàn:** nếu `timeline.json` đã có, pipeline **không ghi đè** `meme` / `sfx` / `bg` / `music` bạn sửa tay — chỉ cập nhật text/audio/duration/words.
 
@@ -73,11 +73,25 @@ npm run studio
 # mở http://localhost:3000 — composition ThreadsVideo, prop project=video_001
 
 # Render full
-npx remotion render src/index.ts ThreadsVideo ../projects/video_001/out.mp4
+npx remotion render src/index.ts ThreadsVideo ../projects/video_001/render/out.mp4
 
 # Render thử 10 giây
-npx remotion render src/index.ts ThreadsVideo ../projects/video_001/preview_10s.mp4 --frames=0-299
+npx remotion render src/index.ts ThreadsVideo ../projects/video_001/render/preview_10s.mp4 --frames=0-299
 ```
+
+## Trang cấu hình (React + Remotion Player)
+
+```bash
+cd remotion
+npm run app
+# mở http://localhost:5173
+```
+
+Form cấu hình (nguồn, giọng, gap, asset) + xem trước video bằng `@remotion/player`, dùng lại component `src/Video.tsx` và `src/types.ts`. Code ở `remotion/app/`.
+
+- Đổi gap / nền / nhạc → preview cập nhật ngay (chỉ trên trang, chưa ghi vào `timeline.json`).
+- "Lệnh build" sinh lệnh `build.py` tương ứng — copy ra terminal để chạy.
+- Hiện **chưa nối backend**: danh sách project/asset là dữ liệu mẫu; nút Build/Render chỉ ghi log.
 
 ## Thêm meme / SFX / nhạc / nền
 
@@ -93,7 +107,7 @@ assets/music/   # nhạc nền
 2. Liệt kê đường dẫn dùng trong timeline:
 
 ```bash
-python scripts/list_assets.py
+python -m pipeline.db scan-assets   # quét vào DB + in path, đánh dấu file mất
 ```
 
 3. Sửa `projects/<name>/timeline.json`, ví dụ:
@@ -134,11 +148,22 @@ python scripts/list_assets.py
 
 ```
 threads-video/
-├── assets/{bg,meme,sfx,music}/
-├── projects/<name>/{input.json,timeline.json,audio/,out.mp4}
-├── pipeline/{scrape,clean,tts,timeline,build}.py
-├── remotion/src/...
-└── scripts/list_assets.py
+├── requirements.txt
+├── assets/{bg,meme,sfx,music}/          # asset người dùng (commit)
+├── data/                                # local, không commit
+│   ├── threads.db                       #   SQLite (docs/DB.md)
+│   ├── tts_cache/                       #   mp3 + meta theo hash(text+voice)
+│   ├── threads_state.json               #   session Threads (build.py login)
+│   └── debug_payload.json               #   dump khi chạy scrape.py lẻ bị lỗi
+├── projects/<name>/
+│   ├── input.json  timeline.json  summary.md  audio/   # audio + json sync sang remotion/public/
+│   ├── render/{out.mp4,preview_10s.mp4}               # không sync, không commit
+│   └── debug_payload.json                             # dump khi build scrape lỗi
+├── pipeline/
+│   ├── paths.py                         # mọi đường dẫn dùng chung
+│   ├── scrape.py clean.py analyze.py tts.py timeline.py build.py
+│   └── db/{core,repo,sync,cli}.py + migrations/   # python -m pipeline.db
+└── remotion/{src,app,scripts}/
 ```
 
 ## Troubleshooting
@@ -147,7 +172,7 @@ threads-video/
 |-----|------------|
 | Thiếu ffmpeg/ffprobe | Cài FFmpeg, thêm `bin` vào PATH |
 | Scrape trống | `python pipeline/build.py login` rồi `--state`, hoặc `--manual` |
-| Payload dump | Xem `debug_payload.json` ở root |
+| Payload dump | `projects/<name>/debug_payload.json` (build) hoặc `data/debug_payload.json` (scrape.py lẻ) |
 | TTS 403 | Nâng `edge-tts>=7.3.1`, chạy lại; tránh VPN chặn Bing Speech |
 | Studio không thấy asset mới | `node remotion/scripts/sync-public.js` |
 | Asset thiếu khi preview | Khung đỏ trong Studio + `console.warn` — không crash render |

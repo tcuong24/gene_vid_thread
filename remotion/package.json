@@ -1,0 +1,32 @@
+{
+  "name": "threads-video-remotion",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "sync-public": "node scripts/sync-public.js",
+    "studio": "node scripts/sync-public.js && remotion studio src/index.ts",
+    "render": "node scripts/sync-public.js && remotion render src/index.ts ThreadsVideo",
+    "build": "remotion bundle src/index.ts",
+    "app": "node scripts/sync-public.js && vite",
+    "app:build": "vite build",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@remotion/captions": "^4.0.286",
+    "@remotion/cli": "^4.0.286",
+    "@remotion/gif": "^4.0.286",
+    "@remotion/google-fonts": "^4.0.286",
+    "@remotion/media-utils": "^4.0.286",
+    "@remotion/player": "^4.0.540",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.286"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.7.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.4.6"
+  }
+}

@@ -1,0 +1,44 @@
+# Node
+node_modules/
+remotion/out/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Project outputs
+projects/*/render/
+projects/*/audio/*.mp3
+projects/*/audio/*.wav
+!projects/*/audio/.gitkeep
+
+# Debug dump theo project (scrape lỗi)
+projects/*/debug_payload.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Remotion public sync copies (symlink targets stay in repo root)
+remotion/public/assets/
+remotion/public/projects/
+
+.claude
+# Trạng thái local: DB, cache TTS, session Threads, dump debug (pipeline/paths.py)
+data/
+
+CLAUDE.md
+AGENTS.md
+PROGRESS.md
+
+
+projects/
+docs/
+
+assets/
