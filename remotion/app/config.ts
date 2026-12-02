@@ -1,59 +1,54 @@
-/** Cấu hình form — khớp tham số CLI của pipeline/build.py */
-export type BuildConfig = {
-  project: string;
-  url: string;
-  manual: boolean;
-  maxComments: number;
-  state: string;
-  postVoice: string;
-  commentVoice: string;
-  gap: number;
-  /** Các trường dưới chỉ áp vào timeline (preview), build.py chưa có tham số */
-  bg: string;
-  music: string;
-  musicVolume: number;
-};
-
-export const DEFAULTS = {
-  maxComments: 6,
-  state: "data/threads_state.json",
-  postVoice: "vi-VN-HoaiMyNeural",
-  commentVoice: "vi-VN-NamMinhNeural",
-  gap: 0.4,
-  musicVolume: 0.4,
-} as const;
+// Hằng số dùng chung giữa các màn (không phải dữ liệu mẫu).
+import type { ScrapeJobInput, Source } from "./api/types";
 
 export const VOICES = ["vi-VN-HoaiMyNeural", "vi-VN-NamMinhNeural"];
 
-export function initialConfig(project: string): BuildConfig {
-  return {
-    project,
-    url: "",
-    manual: true,
-    maxComments: DEFAULTS.maxComments,
-    state: DEFAULTS.state,
-    postVoice: DEFAULTS.postVoice,
-    commentVoice: DEFAULTS.commentVoice,
-    gap: DEFAULTS.gap,
-    bg: "",
-    music: "",
-    musicVolume: DEFAULTS.musicVolume,
-  };
-}
+export const SOURCE_LABEL: Record<Source, string> = {
+  feed: "Feed “Dành cho bạn”",
+  users: "Theo tài khoản",
+  search: "Từ khoá",
+  urls: "Danh sách URL",
+};
 
-/** Ghép lệnh CLI tương ứng — chỉ thêm tham số khác mặc định */
-export function buildCommand(c: BuildConfig): string {
-  const url = c.manual ? "manual://local" : c.url.trim() || "<url>";
-  const parts = ["python pipeline/build.py", JSON.stringify(url), c.project || "<project>"];
-  if (c.manual) parts.push("--manual");
-  if (c.maxComments !== DEFAULTS.maxComments) parts.push(`--max-comments ${c.maxComments}`);
-  if (c.state.trim() && c.state !== DEFAULTS.state) parts.push(`--state ${JSON.stringify(c.state)}`);
-  if (c.postVoice !== DEFAULTS.postVoice) parts.push(`--post-voice ${c.postVoice}`);
-  if (c.commentVoice !== DEFAULTS.commentVoice) parts.push(`--comment-voice ${c.commentVoice}`);
-  if (c.gap !== DEFAULTS.gap) parts.push(`--gap ${c.gap}`);
-  return parts.join(" ");
-}
+export const SOURCE_HELP: Record<Source, string> = {
+  feed: "Cuộn feed của tài khoản đang dùng, lấy bài đạt lọc.",
+  users: "Lấy bài mới của các tài khoản dưới đây (bỏ bài repost của người khác).",
+  search: "Tìm theo từ khoá trên Threads, lấy bài trong kết quả.",
+  urls: "Cào đúng các link dán vào.",
+};
 
-export function renderCommand(project: string): string {
-  return `npx remotion render src/index.ts ThreadsVideo ../projects/${project}/render/out.mp4`;
-}
+export const SOURCE_LIST_HINT: Record<Source, [label: string, placeholder: string]> = {
+  feed: ["", ""],
+  users: ["Danh sách @username (mỗi dòng một)", "@tai_khoan_1\n@tai_khoan_2"],
+  search: ["Từ khoá (mỗi dòng một)", "tâm sự\ncrush"],
+  urls: ["URL bài (mỗi dòng một)", "https://www.threads.com/@user/post/XXXX"],
+};
+
+export const DAYS = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
+
+/** Giá trị mặc định khi bấm "+ Job mới" (khớp mặc định ScrapeJobIn phía server) */
+export const NEW_JOB: ScrapeJobInput = {
+  name: "Job mới",
+  source: "feed",
+  source_list: "",
+  account: null,
+  fallback: true,
+  max_posts: 10,
+  min_likes: 0,
+  min_comments: 0,
+  category: null,
+  skip_existing: true,
+  headless: true,
+  delay_min_s: 2,
+  delay_max_s: 5,
+  scroll_count: 8,
+  timeout_s: 60,
+  schedule: { mode: "manual", interval_hours: 6, time: "08:00", jitter_min: 15, days: [true, true, true, true, true, true, true] },
+  enabled: false,
+};
+
+export const STATUS_LABEL = {
+  fresh: { label: "Chưa làm video", tone: "off" },
+  project: { label: "Đã có project", tone: "ok" },
+  error: { label: "Cào lỗi — nhập tay?", tone: "bad" },
+} as const;

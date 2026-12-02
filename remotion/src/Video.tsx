@@ -8,27 +8,27 @@ import {
   useVideoConfig,
 } from "remotion";
 import { Background } from "./components/Background";
+import { Bumper } from "./components/Bumper";
 import { Captions } from "./components/Captions";
 import { CommentCard } from "./components/CommentCard";
 import { MemeOverlay } from "./components/MemeOverlay";
 import { MissingAsset, isMissingPath, warnMissing } from "./components/MissingAsset";
 import { PostCard } from "./components/PostCard";
-import type { Segment, VideoProps } from "./types";
-
-function segmentStarts(segments: Segment[], gap: number): number[] {
-  const starts: number[] = [];
-  let t = 0;
-  for (const s of segments) {
-    starts.push(t);
-    t += s.duration + gap;
-  }
-  return starts;
-}
+import {
+  DEFAULT_DUCK,
+  DEFAULT_STYLE,
+  partStarts,
+  timelineParts,
+  type Segment,
+  type Style,
+  type VideoProps,
+} from "./types";
 
 const SegmentVisual: React.FC<{
   segment: Segment;
   anonymize?: boolean;
-}> = ({ segment, anonymize }) => {
+  look: Style;
+}> = ({ segment, anonymize, look }) => {
   return (
     <AbsoluteFill>
       {segment.kind === "post" ? (
@@ -36,15 +36,19 @@ const SegmentVisual: React.FC<{
           author={segment.author}
           text={segment.text}
           anonymize={anonymize}
+          look={look}
         />
       ) : (
         <CommentCard
           author={segment.author}
           text={segment.text}
           anonymize={anonymize}
+          look={look}
         />
       )}
-      <Captions words={segment.words} relative />
+      {look.caption !== "off" ? (
+        <Captions words={segment.words} relative mode={look.caption} pos={look.caption_pos} />
+      ) : null}
       {segment.meme ? <MemeOverlay meme={segment.meme} /> : null}
     </AbsoluteFill>
   );
@@ -53,20 +57,19 @@ const SegmentVisual: React.FC<{
 export const Video: React.FC<VideoProps> = ({ timeline, anonymize }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const starts = useMemo(
-    () => segmentStarts(timeline.segments, timeline.gap),
-    [timeline.segments, timeline.gap],
-  );
+  const look = timeline.style ?? DEFAULT_STYLE;
+  const parts = useMemo(() => timelineParts(timeline), [timeline]);
+  const starts = useMemo(() => partStarts(timeline), [timeline]);
 
   const tSec = frame / fps;
 
-  // Hạ nhạc nền còn 40% khi đang trong khoảng có giọng
-  const inVoice = timeline.segments.some((seg, i) => {
+  // Hạ nhạc nền (mặc định còn 40%) khi đang trong khoảng có giọng — kể cả intro/outro
+  const inVoice = parts.some((p, i) => {
     const start = starts[i] ?? 0;
-    return tSec >= start && tSec < start + seg.duration;
+    return tSec >= start && tSec < start + p.duration;
   });
-  const musicVolume =
-    (timeline.music?.volume ?? 0.3) * (inVoice ? 0.4 : 1);
+  const duck = timeline.music?.duck ?? DEFAULT_DUCK;
+  const musicVolume = (timeline.music?.volume ?? 0.3) * (inVoice ? duck : 1);
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#000" }}>
@@ -83,39 +86,44 @@ export const Video: React.FC<VideoProps> = ({ timeline, anonymize }) => {
         ? (warnMissing("music", timeline.music.file), null)
         : null}
 
-      {timeline.segments.map((seg, i) => {
+      {parts.map((part, i) => {
         const startSec = starts[i] ?? 0;
         const startFrame = Math.round(startSec * fps);
-        const durFrames = Math.max(1, Math.round(seg.duration * fps));
+        const durFrames = Math.max(1, Math.round(part.duration * fps));
+        const audio = part.kind === "segment" ? part.segment.audio : part.bumper.audio;
 
         return (
           <Sequence
-            key={seg.id}
+            key={part.id}
             from={startFrame}
             durationInFrames={durFrames}
-            name={seg.id}
+            name={part.id}
           >
-            <SegmentVisual segment={seg} anonymize={anonymize} />
-
-            {!isMissingPath(seg.audio) ? (
-              <Audio src={staticFile(seg.audio)} />
+            {part.kind === "segment" ? (
+              <SegmentVisual segment={part.segment} anonymize={anonymize} look={look} />
             ) : (
-              <MissingAsset path={seg.audio} label="Thiếu audio segment" />
+              <Bumper bumper={part.bumper} />
             )}
 
-            {seg.sfx && !isMissingPath(seg.sfx.file) ? (
+            {!isMissingPath(audio) ? (
+              <Audio src={staticFile(audio)} />
+            ) : (
+              <MissingAsset path={audio} label="Thiếu audio segment" />
+            )}
+
+            {part.kind === "segment" && part.segment.sfx && !isMissingPath(part.segment.sfx.file) ? (
               <Sequence
-                from={Math.round(seg.sfx.at * fps)}
+                from={Math.round(part.segment.sfx.at * fps)}
                 durationInFrames={Math.max(1, Math.round(2 * fps))}
               >
                 <Audio
-                  src={staticFile(seg.sfx.file)}
-                  volume={seg.sfx.volume ?? 0.9}
+                  src={staticFile(part.segment.sfx.file)}
+                  volume={part.segment.sfx.volume ?? 0.9}
                 />
               </Sequence>
             ) : null}
-            {seg.sfx && isMissingPath(seg.sfx.file)
-              ? (warnMissing("sfx", seg.sfx.file), null)
+            {part.kind === "segment" && part.segment.sfx && isMissingPath(part.segment.sfx.file)
+              ? (warnMissing("sfx", part.segment.sfx.file), null)
               : null}
           </Sequence>
         );

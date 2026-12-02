@@ -9,6 +9,10 @@
     "build": "remotion bundle src/index.ts",
     "app": "node scripts/sync-public.js && vite",
     "app:build": "vite build",
+    "server": "cd .. && python -m pipeline.server",
+    "dev": "node scripts/dev.js app",
+    "dev:studio": "node scripts/dev.js studio",
+    "dev:all": "node scripts/dev.js all",
     "typecheck": "tsc"
   },
   "dependencies": {

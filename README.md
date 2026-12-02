@@ -24,6 +24,18 @@ ffmpeg -version
 ffprobe -version
 ```
 
+## Chạy nhanh (một lệnh)
+
+```bash
+node run.js --setup   # lần đầu: kiểm tra + tự cài (pip, Chromium cho Playwright, npm install)
+node run.js           # API :8765 + app cấu hình :5173 + Remotion Studio :3000 — Ctrl+C dừng tất cả
+node run.js app       # chỉ API + app;  node run.js studio  → chỉ API + Studio
+node run.js --check   # chỉ kiểm tra môi trường + nâng cấp DB
+```
+
+Windows có thể double-click `run.cmd`; macOS/Linux `./run.sh`. Cần Node ≥ 18 và Python ≥ 3.10 (đổi bằng biến `PYTHON`).
+Nếu báo "Cổng đang bị chiếm" thì một lần chạy trước vẫn còn — tắt nó rồi chạy lại.
+
 ## Cài đặt
 
 ```bash
@@ -49,9 +61,10 @@ cd ..
 ## Chạy pipeline
 
 ```bash
-# 1) (Tuỳ chọn) Đăng nhập Threads lưu session
-python pipeline/build.py login
-# hoặc: python pipeline/scrape.py login
+# 1) (Tuỳ chọn) Thêm tài khoản Threads + đăng nhập (mở Chrome, tự gõ mật khẩu; chỉ lưu cookie phiên)
+python -m pipeline.scrape.accounts add <username>
+python -m pipeline.scrape.accounts login <username>
+# (hoặc làm trên app: màn "Tự động cào" → Tài khoản cào)
 
 # 2) Từ URL
 python pipeline/build.py "https://www.threads.net/@user/post/XXXX" video_001
@@ -161,9 +174,11 @@ threads-video/
 │   └── debug_payload.json                             # dump khi build scrape lỗi
 ├── pipeline/
 │   ├── paths.py                         # mọi đường dẫn dùng chung
-│   ├── scrape.py clean.py analyze.py tts.py timeline.py build.py
-│   └── db/{core,repo,sync,cli}.py + migrations/   # python -m pipeline.db
-└── remotion/{src,app,scripts}/
+│   ├── clean.py analyze.py tts.py timeline.py build.py
+│   ├── scrape/                          # parse, post, browser, sources, runner, accounts — python -m pipeline.scrape
+│   ├── server/                          # app.py (route), jobs.py, routes/ — python -m pipeline.server
+│   └── db/{core,repo,sync,accounts,jobs,posts,cli}.py + migrations/   # python -m pipeline.db
+└── remotion/{src,app/{api,hooks,ui,screens,styles},scripts}/
 ```
 
 ## Troubleshooting

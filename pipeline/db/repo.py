@@ -29,6 +29,8 @@ def upsert_post(
     reply_count: int | None,
     scraped: bool,
     fallback_post_id: int | None = None,
+    posted_at: str | None = None,
+    job_run_id: int | None = None,
 ) -> int:
     """
     Khớp theo shortcode; bài manual (không shortcode) khớp theo post của project
@@ -52,9 +54,11 @@ def upsert_post(
     if row is None:
         cur = conn.execute(
             """INSERT INTO threads_posts
-               (shortcode, url, author, text_raw, likes, reply_count, first_seen_at, last_scraped_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (shortcode, url, author, text_raw, likes, reply_count, ts, ts if scraped else None),
+               (shortcode, url, author, text_raw, likes, reply_count, first_seen_at, last_scraped_at,
+                posted_at, first_job_run_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (shortcode, url, author, text_raw, likes, reply_count, ts, ts if scraped else None,
+             posted_at, job_run_id),
         )
         return int(cur.lastrowid)
 
@@ -65,18 +69,27 @@ def upsert_post(
              shortcode = COALESCE(shortcode, ?), url = COALESCE(?, url),
              author = ?, text_raw = ?, likes = ?,
              reply_count = COALESCE(?, reply_count),
-             last_scraped_at = CASE WHEN ? THEN ? ELSE last_scraped_at END
+             last_scraped_at = CASE WHEN ? THEN ? ELSE last_scraped_at END,
+             posted_at = COALESCE(?, posted_at)
            WHERE id = ?""",
-        (shortcode, url, author, text_raw, likes, reply_count, int(scraped), ts, post_id),
+        (shortcode, url, author, text_raw, likes, reply_count, int(scraped), ts, posted_at, post_id),
     )
     return post_id
 
 
-def start_scrape(conn: sqlite3.Connection, *, url: str, engine: str, used_session: bool) -> int:
+def start_scrape(
+    conn: sqlite3.Connection,
+    *,
+    url: str,
+    engine: str,
+    used_session: bool,
+    job_run_id: int | None = None,
+    account_id: int | None = None,
+) -> int:
     cur = conn.execute(
-        """INSERT INTO scrape_runs (url, engine, used_session, status, started_at)
-           VALUES (?, ?, ?, 'running', ?)""",
-        (url, engine, int(used_session), now_iso()),
+        """INSERT INTO scrape_runs (url, engine, used_session, status, started_at, job_run_id, account_id)
+           VALUES (?, ?, ?, 'running', ?, ?, ?)""",
+        (url, engine, int(used_session), now_iso(), job_run_id, account_id),
     )
     conn.commit()
     return int(cur.lastrowid)

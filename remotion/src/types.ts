@@ -1,4 +1,4 @@
-/** Schema hợp đồng chung với pipeline/timeline.py */
+/** Schema hợp đồng chung với pipeline/timeline.py (nguồn: docs/SCHEMA.md) */
 
 export type Word = {
   text: string;
@@ -17,7 +17,14 @@ export type MemeRef = {
 export type SfxRef = {
   file: string;
   at: number;
-  volume?: number;
+  volume?: number | null;
+};
+
+/** Lời / giọng sửa tay ở app; `source` = text gốc lúc sửa */
+export type SegmentOverride = {
+  text: string;
+  voice: string;
+  source: string;
 };
 
 export type Segment = {
@@ -29,21 +36,47 @@ export type Segment = {
   audio: string;
   duration: number;
   words: Word[];
-  meme?: MemeRef;
-  sfx?: SfxRef;
+  meme?: MemeRef | null;
+  sfx?: SfxRef | null;
+  /** giọng đã dùng tạo audio */
+  voice?: string | null;
+  override?: SegmentOverride | null;
 };
 
 export type MusicRef = {
   file: string;
   volume: number;
+  /** hệ số nhạc khi đang có giọng; thiếu → 0.4 */
+  duck?: number | null;
+};
+
+export type Style = {
+  card: "dark" | "light" | "glass";
+  /** cỡ chữ card bài gốc (comment nhỏ hơn 4px) */
+  font_size: number;
+  caption: "word" | "line" | "off";
+  caption_pos: "below" | "middle" | "bottom";
+};
+
+/** Intro / outro. audio "" + duration 0 = chưa tạo giọng (không phát, không tính thời lượng) */
+export type Bumper = {
+  text: string;
+  voice: string;
+  display: "big" | "voice";
+  audio: string;
+  duration: number;
+  words: Word[];
 };
 
 export type Timeline = {
   fps: number;
   bg: string;
-  music?: MusicRef;
+  music?: MusicRef | null;
   gap: number;
   segments: Segment[];
+  style?: Style | null;
+  intro?: Bumper | null;
+  outro?: Bumper | null;
 };
 
 export type VideoProps = {
@@ -52,6 +85,15 @@ export type VideoProps = {
   anonymize?: boolean;
 };
 
+export const DEFAULT_STYLE: Style = {
+  card: "dark",
+  font_size: 36,
+  caption: "word",
+  caption_pos: "bottom",
+};
+
+export const DEFAULT_DUCK = 0.4;
+
 export const defaultTimeline: Timeline = {
   fps: 30,
   bg: "assets/bg/.gitkeep",
@@ -59,10 +101,34 @@ export const defaultTimeline: Timeline = {
   segments: [],
 };
 
+export type TimelinePart =
+  | { kind: "intro" | "outro"; id: "intro" | "outro"; duration: number; bumper: Bumper }
+  | { kind: "segment"; id: string; duration: number; segment: Segment };
+
+const hasVoice = (b?: Bumper | null): b is Bumper => !!b && !!b.audio && b.duration > 0;
+
+/** Các phần phát lần lượt — khớp `timeline_parts` trong pipeline/timeline.py */
+export function timelineParts(timeline: Timeline): TimelinePart[] {
+  const parts: TimelinePart[] = [];
+  if (hasVoice(timeline.intro)) parts.push({ kind: "intro", id: "intro", duration: timeline.intro.duration, bumper: timeline.intro });
+  for (const s of timeline.segments) parts.push({ kind: "segment", id: s.id, duration: s.duration, segment: s });
+  if (hasVoice(timeline.outro)) parts.push({ kind: "outro", id: "outro", duration: timeline.outro.duration, bumper: timeline.outro });
+  return parts;
+}
+
+/** Giây bắt đầu của từng phần (cùng thứ tự timelineParts) */
+export function partStarts(timeline: Timeline): number[] {
+  const starts: number[] = [];
+  let t = 0;
+  for (const p of timelineParts(timeline)) {
+    starts.push(t);
+    t += p.duration + timeline.gap;
+  }
+  return starts;
+}
+
 export function totalDurationSeconds(timeline: Timeline): number {
-  if (timeline.segments.length === 0) return 0;
-  const gaps = timeline.gap * Math.max(0, timeline.segments.length - 1);
-  return (
-    timeline.segments.reduce((sum, s) => sum + s.duration, 0) + gaps
-  );
+  const parts = timelineParts(timeline);
+  if (parts.length === 0) return 0;
+  return parts.reduce((sum, p) => sum + p.duration, 0) + timeline.gap * (parts.length - 1);
 }

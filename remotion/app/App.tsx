@@ -1,26 +1,33 @@
 import React, { useEffect, useState } from "react";
+import { listProjects } from "./api/projects";
 import { Library } from "./screens/Library";
 import { Post } from "./screens/Post";
-import { Scrape } from "./screens/Scrape";
+import { Scrape } from "./screens/scrape";
 import { Settings } from "./screens/Settings";
 import { Video } from "./screens/Video";
-import "./screens.css";
+import "./styles/screens.css";
 
-type Route = "#/auto" | "#/post" | "#/library" | "#/video" | "#/settings";
+type Screen = "auto" | "post" | "library" | "video" | "settings";
 
-const NAV: { hash: Route; label: string }[] = [
-  { hash: "#/auto", label: "Tự động cào" },
-  { hash: "#/library", label: "Kho bài" },
-  { hash: "#/video", label: "Cấu hình video" },
-  { hash: "#/settings", label: "Cài đặt" },
+/** "#/post/12" → {screen: "post", arg: "12"}; "#/video?project=video_002" → {screen: "video", query: {project}} */
+type Route = { screen: Screen; arg: string; query: URLSearchParams };
+
+const SCREENS: Screen[] = ["auto", "post", "library", "video", "settings"];
+
+const NAV: { screen: Screen; label: string }[] = [
+  { screen: "auto", label: "Tự động cào" },
+  { screen: "library", label: "Kho bài" },
+  { screen: "video", label: "Cấu hình video" },
+  { screen: "settings", label: "Cài đặt" },
 ];
 
-const ROUTES: Route[] = ["#/auto", "#/post", "#/library", "#/video", "#/settings"];
-
-const readRoute = (): Route => {
-  const h = window.location.hash as Route;
-  return ROUTES.includes(h) ? h : "#/auto";
-};
+function readRoute(): Route {
+  const raw = window.location.hash.replace(/^#\/?/, "");
+  const [path, query = ""] = raw.split("?");
+  const [first = "", arg = ""] = path.split("/");
+  const screen = (SCREENS as string[]).includes(first) ? (first as Screen) : "auto";
+  return { screen, arg: decodeURIComponent(arg), query: new URLSearchParams(query) };
+}
 
 export const App: React.FC = () => {
   const [route, setRoute] = useState<Route>(readRoute);
@@ -31,12 +38,19 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
+  // null = đang kiểm tra; false = server Python chưa chạy
+  const [apiOk, setApiOk] = useState<boolean | null>(null);
+  useEffect(() => {
+    listProjects().then(() => setApiOk(true), () => setApiOk(false));
+  }, []);
+
   const go = (hash: string) => {
     window.location.hash = hash;
   };
 
-  // "Chi tiết bài" không có trong menu chính (mở từ Kho bài / Cấu hình video)
-  const activeNav = route === "#/post" ? "#/library" : route;
+  // "Chi tiết bài" không có trong menu chính (mở từ Kho bài)
+  const activeNav: Screen = route.screen === "post" ? "library" : route.screen;
+  const postId = Number(route.arg);
 
   return (
     <div className="app">
@@ -44,21 +58,31 @@ export const App: React.FC = () => {
         <div className="brand">Threads Video</div>
         <nav aria-label="Chính" className="nav">
           {NAV.map((n) => (
-            <a key={n.hash} href={n.hash} aria-current={activeNav === n.hash ? "page" : undefined} className={activeNav === n.hash ? "on" : ""}>
+            <a key={n.screen} href={`#/${n.screen}`} aria-current={activeNav === n.screen ? "page" : undefined}
+              className={activeNav === n.screen ? "on" : ""}>
               {n.label}
             </a>
           ))}
         </nav>
         <div className="grow" />
-        <span className="badge" title="Giao diện đã dựng; dữ liệu là mẫu, chưa nối backend">Chưa nối backend</span>
+        {apiOk === false && (
+          <span className="badge" title="Chạy: node run.js (hoặc python -m pipeline.server)">API chưa chạy</span>
+        )}
       </header>
 
       <main className="page">
-        {route === "#/auto" && <Scrape />}
-        {route === "#/post" && <Post go={go} />}
-        {route === "#/library" && <Library go={go} />}
-        {route === "#/video" && <Video go={go} />}
-        {route === "#/settings" && <Settings />}
+        {route.screen === "auto" && <Scrape />}
+        {route.screen === "post" &&
+          (Number.isInteger(postId) && postId > 0 ? (
+            <Post key={postId} postId={postId} go={go} />
+          ) : (
+            <p className="empty">Chọn một bài trong <a href="#/library">Kho bài</a>.</p>
+          ))}
+        {route.screen === "library" && <Library go={go} />}
+        {route.screen === "video" && (
+          <Video key={route.query.get("project") ?? ""} go={go} initialProject={route.query.get("project") ?? ""} />
+        )}
+        {route.screen === "settings" && <Settings />}
       </main>
     </div>
   );

@@ -1,11 +1,14 @@
 import React from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { DEFAULT_STYLE, type Style } from "../types";
+import { cardTheme } from "./cardTheme";
 
 type Props = {
   author: string;
   text: string;
   likes?: number;
   anonymize?: boolean;
+  look?: Style;
 };
 
 function displayName(author: string, anonymize?: boolean): string {
@@ -19,6 +22,7 @@ export const PostCard: React.FC<Props> = ({
   text,
   likes = 0,
   anonymize,
+  look = DEFAULT_STYLE,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -27,6 +31,7 @@ export const PostCard: React.FC<Props> = ({
   const opacity = interpolate(enter, [0, 1], [0, 1]);
   const name = displayName(author, anonymize);
   const initial = (author[0] || "?").toUpperCase();
+  const theme = cardTheme(look.card, "post");
 
   return (
     <AbsoluteFill
@@ -41,15 +46,13 @@ export const PostCard: React.FC<Props> = ({
         style={{
           width: "100%",
           maxWidth: 960,
-          background: "rgba(20,20,22,0.88)",
           borderRadius: 28,
           padding: "36px 40px",
-          border: "1px solid rgba(255,255,255,0.08)",
+          ...theme.card,
           transform: `translateY(${y}px)`,
           opacity,
-          boxShadow: "0 24px 60px rgba(0,0,0,0.45)",
           fontFamily: "system-ui, sans-serif",
-          color: "#f5f5f5",
+          color: theme.text,
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
@@ -58,7 +61,7 @@ export const PostCard: React.FC<Props> = ({
               width: 72,
               height: 72,
               borderRadius: "50%",
-              background: "linear-gradient(135deg,#444,#222)",
+              background: theme.avatar,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -70,20 +73,20 @@ export const PostCard: React.FC<Props> = ({
           </div>
           <div>
             <div style={{ fontSize: 30, fontWeight: 700 }}>{name}</div>
-            <div style={{ fontSize: 22, color: "#9a9a9a" }}>Threads</div>
+            <div style={{ fontSize: 22, color: theme.muted }}>Threads</div>
           </div>
         </div>
         <div
           style={{
             marginTop: 28,
-            fontSize: 36,
+            fontSize: look.font_size,
             lineHeight: 1.45,
             whiteSpace: "pre-wrap",
           }}
         >
           {text}
         </div>
-        <div style={{ marginTop: 28, fontSize: 24, color: "#b0b0b0" }}>
+        <div style={{ marginTop: 28, fontSize: 24, color: theme.muted }}>
           ♥ {likes.toLocaleString("vi-VN")}
         </div>
       </div>

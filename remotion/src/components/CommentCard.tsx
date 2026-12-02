@@ -1,11 +1,14 @@
 import React from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { DEFAULT_STYLE, type Style } from "../types";
+import { cardTheme } from "./cardTheme";
 
 type Props = {
   author: string;
   text: string;
   likes?: number;
   anonymize?: boolean;
+  look?: Style;
 };
 
 function displayName(author: string, anonymize?: boolean): string {
@@ -19,6 +22,7 @@ export const CommentCard: React.FC<Props> = ({
   text,
   likes = 0,
   anonymize,
+  look = DEFAULT_STYLE,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -31,6 +35,9 @@ export const CommentCard: React.FC<Props> = ({
   const opacity = interpolate(enter, [0, 1], [0, 1]);
   const name = displayName(author, anonymize);
   const initial = (author[0] || "?").toUpperCase();
+  const theme = cardTheme(look.card, "comment");
+  // Comment nhỏ hơn bài gốc 4px (mặc định 36 → 32 như cũ)
+  const fontSize = look.font_size - 4;
 
   return (
     <AbsoluteFill
@@ -45,14 +52,13 @@ export const CommentCard: React.FC<Props> = ({
         style={{
           width: "100%",
           maxWidth: 920,
-          background: "rgba(28,28,32,0.92)",
           borderRadius: 24,
           padding: "28px 32px",
-          border: "1px solid rgba(255,255,255,0.1)",
+          ...theme.card,
           transform: `translateY(${y}px) scale(${interpolate(enter, [0, 1], [0.96, 1])})`,
           opacity,
           fontFamily: "system-ui, sans-serif",
-          color: "#f2f2f2",
+          color: theme.text,
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
@@ -61,7 +67,7 @@ export const CommentCard: React.FC<Props> = ({
               width: 56,
               height: 56,
               borderRadius: "50%",
-              background: "linear-gradient(135deg,#555,#2a2a2a)",
+              background: theme.avatar,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -76,14 +82,14 @@ export const CommentCard: React.FC<Props> = ({
         <div
           style={{
             marginTop: 18,
-            fontSize: 32,
+            fontSize,
             lineHeight: 1.4,
             whiteSpace: "pre-wrap",
           }}
         >
           {text}
         </div>
-        <div style={{ marginTop: 18, fontSize: 22, color: "#aaa" }}>
+        <div style={{ marginTop: 18, fontSize: 22, color: theme.muted }}>
           ♥ {likes.toLocaleString("vi-VN")}
         </div>
       </div>

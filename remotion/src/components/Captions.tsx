@@ -1,7 +1,7 @@
 import React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { loadFont } from "@remotion/google-fonts/BeVietnamPro";
-import type { Word } from "../types";
+import type { Style, Word } from "../types";
 
 const { fontFamily } = loadFont("normal", {
   weights: ["700", "800"],
@@ -14,12 +14,30 @@ type Props = {
   segmentStartSec?: number;
   /** nếu true: frame hiện tại đã relative đầu Sequence */
   relative?: boolean;
+  /** word = cửa sổ ~5 từ, tô vàng từ đang đọc; line = cụm ~8 từ chữ trắng, không tô */
+  mode?: Exclude<Style["caption"], "off">;
+  pos?: Style["caption_pos"];
+};
+
+// Viền chữ đọc rõ trên mọi nền
+const OUTLINE =
+  "0 0 8px rgba(0,0,0,0.9), 0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000, 3px 3px 0 #000";
+
+const LINE_SIZE = 8;
+
+const POS_STYLE: Record<Style["caption_pos"], React.CSSProperties> = {
+  bottom: { justifyContent: "flex-end", paddingBottom: 160 },
+  middle: { justifyContent: "center" },
+  // Dưới vùng card (card comment canh giữa hơi lệch lên, card post bắt đầu ở y=220)
+  below: { justifyContent: "flex-start", paddingTop: 1260 },
 };
 
 export const Captions: React.FC<Props> = ({
   words,
   segmentStartSec = 0,
   relative = true,
+  mode = "word",
+  pos = "bottom",
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -36,18 +54,24 @@ export const Captions: React.FC<Props> = ({
         ? words.length - 1
         : -1;
 
-  // Hiện cửa sổ ~5 từ quanh từ đang đọc
-  const windowSize = 5;
-  const start = Math.max(0, highlight - 2);
-  const visible = words.slice(start, start + windowSize);
+  let start: number;
+  let visible: Word[];
+  if (mode === "line") {
+    // Cụm cố định theo từ đang đọc (không trượt từng từ) → đọc như phụ đề
+    start = Math.floor(Math.max(0, highlight) / LINE_SIZE) * LINE_SIZE;
+    visible = words.slice(start, start + LINE_SIZE);
+  } else {
+    // Hiện cửa sổ ~5 từ quanh từ đang đọc
+    start = Math.max(0, highlight - 2);
+    visible = words.slice(start, start + 5);
+  }
 
   return (
     <AbsoluteFill
       style={{
-        justifyContent: "flex-end",
         alignItems: "center",
-        paddingBottom: 160,
         paddingInline: 40,
+        ...POS_STYLE[pos],
       }}
     >
       <div
@@ -59,14 +83,14 @@ export const Captions: React.FC<Props> = ({
           maxWidth: 980,
           fontFamily,
           fontWeight: 800,
-          fontSize: 52,
+          fontSize: mode === "line" ? 46 : 52,
           lineHeight: 1.25,
           textAlign: "center",
         }}
       >
         {visible.map((w, i) => {
           const globalIndex = start + i;
-          const on = globalIndex === highlight;
+          const on = mode === "word" && globalIndex === highlight;
           return (
             <span
               key={`${globalIndex}-${w.start}`}
@@ -74,9 +98,7 @@ export const Captions: React.FC<Props> = ({
                 color: on ? "#FFE566" : "#FFFFFF",
                 transform: on ? "scale(1.08)" : "scale(1)",
                 display: "inline-block",
-                // Viền chữ đọc rõ trên mọi nền
-                textShadow:
-                  "0 0 8px rgba(0,0,0,0.9), 0 2px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000, 3px 3px 0 #000",
+                textShadow: OUTLINE,
                 transition: "none",
               }}
             >

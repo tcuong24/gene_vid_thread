@@ -6,15 +6,19 @@ projects/  mỗi video một thư mục; render/ chứa mp4 xuất ra (không sy
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
 DATA_DIR = ROOT / "data"
-DB_PATH = DATA_DIR / "threads.db"
+# THREADS_VIDEO_DB: trỏ sang DB khác (vd. bản sao khi test API) mà không đụng data/threads.db
+DB_PATH = Path(os.environ["THREADS_VIDEO_DB"]) if os.environ.get("THREADS_VIDEO_DB") else DATA_DIR / "threads.db"
 TTS_CACHE_DIR = DATA_DIR / "tts_cache"
-STATE_PATH = DATA_DIR / "threads_state.json"
+STATE_PATH = DATA_DIR / "threads_state.json"  # session cũ (một tài khoản); nay dùng SESSIONS_DIR
+SESSIONS_DIR = DATA_DIR / "sessions"  # mỗi tài khoản Threads một file <handle>.json
 DEBUG_DUMP_PATH = DATA_DIR / "debug_payload.json"
+TEMPLATE_PATH = DATA_DIR / "video_template.json"  # mẫu cấu hình cho video mới (app "Dùng làm mẫu mặc định")
 
 ASSETS_DIR = ROOT / "assets"
 PROJECTS_DIR = ROOT / "projects"

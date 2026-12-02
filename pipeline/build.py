@@ -34,13 +34,17 @@ from pipeline.scrape import (  # noqa: E402
     save_input,
     scrape_threads,
 )
+from pipeline.template import load_template  # noqa: E402
 from pipeline.timeline import (  # noqa: E402
+    Bumper,
     Timeline,
     build_timeline_from_tts,
     load_timeline,
     merge_preserve_manual,
     save_timeline,
+    stale_parts,
     total_duration,
+    valid_override,
 )
 from pipeline.tts import (  # noqa: E402
     DEFAULT_COMMENT_VOICE,
@@ -49,6 +53,7 @@ from pipeline.tts import (  # noqa: E402
     require_ffprobe,
     synthesize_many,
 )
+from pipeline.voice import BUMPER_IDS, missing_bumper_audio, synth_parts  # noqa: E402
 
 console = Console()
 app = typer.Typer(add_completion=False, help="threads-video pipeline")
@@ -67,6 +72,9 @@ def main(
     url: str = typer.Argument("manual://local", help="URL Threads (bỏ qua nếu --manual)"),
     project_name: str = typer.Argument(..., help="Tên thư mục trong projects/"),
     manual: bool = typer.Option(False, "--manual", help="Dùng input.json có sẵn"),
+    post: int = typer.Option(
+        None, "--post", help="id bài trong kho (data/threads.db): dựng video từ bài đã cào, không cào lại"
+    ),
     max_comments: int = typer.Option(6, "--max-comments"),
     min_likes: int = typer.Option(0, "--min-likes", help="Comment ít like hơn → loại"),
     min_len: int = typer.Option(3, "--min-len", help="Số ký tự tối thiểu sau clean"),
@@ -77,7 +85,9 @@ def main(
     state: Path = typer.Option(STATE_PATH, "--state"),
     post_voice: str = typer.Option(DEFAULT_POST_VOICE, "--post-voice"),
     comment_voice: str = typer.Option(DEFAULT_COMMENT_VOICE, "--comment-voice"),
-    gap: float = typer.Option(0.4, "--gap"),
+    gap: float = typer.Option(
+        None, "--gap", help="Giây nghỉ giữa đoạn (mặc định 0.4, hoặc gap trong mẫu khi project mới)"
+    ),
 ) -> None:
     """Chạy toàn bộ pipeline tạo timeline.json + mp3 (ghi lịch sử vào data/threads.db)."""
     try:
@@ -89,6 +99,10 @@ def main(
 
     pdir = project_dir(project_name)
     pdir.mkdir(parents=True, exist_ok=True)
+    if gap is None:
+        # Project mới + có mẫu → gap của mẫu; còn lại 0.4 như cũ
+        tpl = None if (pdir / "timeline.json").exists() else load_template()
+        gap = tpl.gap if tpl is not None and tpl.gap is not None else 0.4
     params = AnalysisParams(
         min_likes=min_likes,
         min_len=min_len,
@@ -103,6 +117,7 @@ def main(
     run_args = {
         "url": url,
         "manual": manual,
+        "post": post,
         **params.model_dump(),
         "post_voice": post_voice,
         "comment_voice": comment_voice,
@@ -116,6 +131,7 @@ def main(
             project_id=project_id,
             url=url,
             manual=manual,
+            post_id=post,
             state=state,
             params=params,
             post_voice=post_voice,
@@ -155,6 +171,34 @@ def main(
     console.print("[green]Xong. Điền meme/sfx/bg/music trong timeline.json rồi mở Remotion Studio.[/green]")
 
 
+def _load_post_from_db(
+    conn: sqlite3.Connection, *, post_id: int, project_name: str
+) -> tuple[dict[str, Any], int | None, list[int]]:
+    """Bước 1 khi có --post: lấy bài + toàn bộ comment đã cào trong kho (không mở trình duyệt).
+
+    Trả cùng dạng `_scrape_into_db`: (raw, scrape_id gần nhất thành công, comment_ids theo thứ tự raw["comments"]).
+    """
+    row = conn.execute("SELECT * FROM threads_posts WHERE id = ?", (post_id,)).fetchone()
+    if row is None:
+        console.print(f"[red]Không có bài {post_id} trong kho.[/red]")
+        raise typer.Exit(code=1)
+    rows = conn.execute(
+        "SELECT id, author, text_raw, likes FROM comments WHERE post_id = ? ORDER BY likes DESC, id", (post_id,)
+    ).fetchall()
+    scrape = conn.execute(
+        "SELECT id FROM scrape_runs WHERE post_id = ? AND status = 'ok' ORDER BY id DESC LIMIT 1", (post_id,)
+    ).fetchone()
+    db.ensure_project(conn, project_name, post_id=post_id)
+    raw: dict[str, Any] = {
+        "source_url": row["url"] or f"db://post/{post_id}",
+        "post": {"author": row["author"], "text": row["text_raw"], "likes": row["likes"]},
+        "comments": [{"author": r["author"], "text": r["text_raw"], "likes": r["likes"]} for r in rows],
+        "_reply_count": row["reply_count"],
+    }
+    console.print(f"[green]Bài #{post_id} trong kho: @{row['author']}, {len(rows)} comment.[/green]")
+    return raw, (scrape["id"] if scrape else None), [r["id"] for r in rows]
+
+
 def _scrape_into_db(
     conn: sqlite3.Connection,
     *,
@@ -184,6 +228,15 @@ def _scrape_into_db(
         status = "ok"
     else:
         console.print(f"[cyan]Scraping {url} ...[/cyan]")
+        if not state.exists():
+            # Không có session kiểu cũ → dùng session tài khoản đang ok (quản lý ở màn Tự động cào)
+            acc = conn.execute(
+                "SELECT handle, session_rel FROM accounts WHERE enabled = 1 AND status = 'ok' "
+                "ORDER BY COALESCE(last_used_at, '') LIMIT 1"
+            ).fetchone()
+            if acc is not None:
+                state = ROOT / acc["session_rel"]
+                console.print(f"[cyan]Dùng session @{acc['handle']}[/cyan]")
         has_state = state.exists()
         scrape_id = db.start_scrape(conn, url=url, engine="playwright", used_session=has_state)
         debug_file = input_path.parent / "debug_payload.json"
@@ -252,6 +305,7 @@ def _build(
     project_id: int,
     url: str,
     manual: bool,
+    post_id: int | None,
     state: Path,
     params: AnalysisParams,
     post_voice: str,
@@ -265,14 +319,17 @@ def _build(
     audio_dir.mkdir(parents=True, exist_ok=True)
 
     # 1) Scrape / manual → DB (toàn bộ comment, chưa lọc)
-    raw, scrape_id, comment_ids = _scrape_into_db(
-        conn,
-        project_name=project_name,
-        url=url,
-        manual=manual,
-        state=state,
-        input_path=input_path,
-    )
+    if post_id is not None:
+        raw, scrape_id, comment_ids = _load_post_from_db(conn, post_id=post_id, project_name=project_name)
+    else:
+        raw, scrape_id, comment_ids = _scrape_into_db(
+            conn,
+            project_name=project_name,
+            url=url,
+            manual=manual,
+            state=state,
+            input_path=input_path,
+        )
 
     # 2) Phân tích: lọc + lý do → DB; xuất input.json (chỉ selected) + summary.md
     result = analyze(
@@ -343,10 +400,26 @@ def _build(
         console.print("[red]Không còn text sau khi clean.[/red]")
         raise typer.Exit(code=1)
 
+    # Lời/giọng sửa tay ở app (override) còn khớp text gốc → đọc theo lời sửa
+    old = load_timeline(timeline_path)
+    overrides: dict[str, Any] = {}
+    for x in tts_items:
+        ov = valid_override(old, x["id"], x["text"])
+        if ov is not None:
+            overrides[x["id"]] = ov
+        elif old is not None and any(s.id == x["id"] and s.override for s in old.segments):
+            console.print(f"[yellow]{x['id']}: bỏ lời sửa tay vì comment gốc đã đổi.[/yellow]")
+
     console.print(f"[cyan]TTS {len(tts_items)} segment(s)...[/cyan]")
     tts_results = asyncio.run(
         synthesize_many(
-            [{"id": x["id"], "kind": x["kind"], "text": x["text"]} for x in tts_items],
+            [
+                {"id": x["id"], "kind": x["kind"], **(
+                    {"text": overrides[x["id"]].text, "voice": overrides[x["id"]].voice}
+                    if x["id"] in overrides else {"text": x["text"]}
+                )}
+                for x in tts_items
+            ],
             audio_dir=audio_dir,
             cache_dir=TTS_CACHE_DIR,
             post_voice=post_voice,
@@ -373,10 +446,12 @@ def _build(
                 "id": item["id"],
                 "kind": item["kind"],
                 "author": item["author"],
-                "text": item["text"],
+                "text": r["text"],
                 "audio": f"projects/{project_name}/audio/{item['id']}.mp3",
                 "duration": r["duration"],
                 "words": r["words"],
+                "voice": r["voice"],
+                "override": overrides.get(item["id"]),
             }
         )
 
@@ -386,13 +461,42 @@ def _build(
         segments_data=segments_data,
         gap=params.gap,
     )
-    old = load_timeline(timeline_path)
+    if old is None:
+        _apply_template(new_timeline)
     merged = merge_preserve_manual(old, new_timeline)
+
+    # Intro/outro: tạo giọng nếu chưa có (hoặc file audio đã mất)
+    bumper_ids = [
+        i for i in BUMPER_IDS
+        if i in stale_parts(merged) or i in missing_bumper_audio(merged, ROOT)
+    ]
+    if bumper_ids:
+        asyncio.run(
+            synth_parts(
+                merged, project=project_name, ids=bumper_ids, conn=conn,
+                log=lambda m: console.print(m, markup=False, highlight=False),
+            )
+        )
     save_timeline(merged, timeline_path)
 
     # 5) Đồng bộ timeline → DB (chỉ đọc file, không ghi ngược meme/sfx/bg/music)
     db.sync_timeline(conn, project_name)
     return merged
+
+
+def _apply_template(timeline: Timeline) -> None:
+    """Project mới: lấy bg/music/style/intro/outro từ data/video_template.json (nếu có)."""
+    tpl = load_template()
+    if tpl is None:
+        return
+    console.print("[cyan]Áp mẫu cấu hình mặc định (data/video_template.json).[/cyan]")
+    if tpl.bg:
+        timeline.bg = tpl.bg
+    timeline.music = tpl.music
+    timeline.style = tpl.style
+    for name in BUMPER_IDS:
+        b = getattr(tpl, name)
+        setattr(timeline, name, Bumper(text=b.text, voice=b.voice, display=b.display) if b else None)
 
 
 # Cho phép: python pipeline/build.py <url> <project>

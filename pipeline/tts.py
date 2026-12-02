@@ -117,7 +117,7 @@ def _merge_boundaries_to_words(
 
 
 async def _stream_with_retry(
-    text: str, voice: str, *, retries: int = 3
+    text: str, voice: str, *, retries: int = 5
 ) -> tuple[list[bytes], list[dict[str, float]]]:
     """Gọi edge-tts; retry khi 403/mạng (Sec-MS-GEC hay đổi)."""
     last_err: Exception | None = None
@@ -145,7 +145,8 @@ async def _stream_with_retry(
             return audio_chunks, boundaries
         except Exception as exc:  # noqa: BLE001 — retry mạng/403
             last_err = exc
-            wait = 1.5 * (attempt + 1)
+            # edge-tts hay lỗi "No audio" theo từng đợt ngắn → chờ tăng dần 1.5, 3, 6, 12, 24s
+            wait = 1.5 * (2**attempt)
             console.print(
                 f"[yellow]TTS retry {attempt + 1}/{retries}: {exc}[/yellow]"
             )
@@ -158,15 +159,17 @@ async def synthesize_one(
     voice: str,
     out_mp3: Path,
     cache_dir: Path,
+    *,
+    fresh: bool = False,
 ) -> dict[str, Any]:
-    """Sinh mp3 + words; cache theo hash(text+voice)."""
+    """Sinh mp3 + words; cache theo hash(text+voice). `fresh`: bỏ qua cache, gọi edge-tts lại và ghi đè cache."""
     out_mp3.parent.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
     key = cache_key(text, voice)
     cached_mp3 = cache_dir / f"{key}.mp3"
     cached_meta = cache_dir / f"{key}.json"
 
-    if cached_mp3.exists() and cached_meta.exists():
+    if not fresh and cached_mp3.exists() and cached_meta.exists():
         shutil.copy2(cached_mp3, out_mp3)
         meta = json.loads(cached_meta.read_text(encoding="utf-8"))
         # Cập nhật duration thật phòng chỉnh sửa file
@@ -198,7 +201,7 @@ async def synthesize_many(
     comment_voice: str = DEFAULT_COMMENT_VOICE,
 ) -> list[dict[str, Any]]:
     """
-    items: [{id, kind, text}]
+    items: [{id, kind, text, voice?}] — `voice` (lời sửa tay) thắng giọng mặc định theo kind.
     Trả về list meta gắn id/audio path.
     """
     require_ffprobe()
@@ -209,7 +212,7 @@ async def synthesize_many(
     sem = asyncio.Semaphore(1)
 
     async def run_one(item: dict[str, str]) -> dict[str, Any]:
-        voice = post_voice if item["kind"] == "post" else comment_voice
+        voice = item.get("voice") or (post_voice if item["kind"] == "post" else comment_voice)
         out = audio_dir / f"{item['id']}.mp3"
         async with sem:
             meta = await synthesize_one(item["text"], voice, out, cache_dir)
