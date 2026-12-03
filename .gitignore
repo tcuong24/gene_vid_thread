@@ -33,6 +33,9 @@ remotion/public/projects/
 # Trạng thái local: DB, cache TTS, session Threads, dump debug (pipeline/paths.py)
 data/
 
+# Knowledge graph output (graphify)
+graphify-out/
+
 CLAUDE.md
 AGENTS.md
 PROGRESS.md
