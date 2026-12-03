@@ -6,8 +6,8 @@ export type JobStatus = "running" | "ok" | "failed" | "cancelled";
 /** Tiến trình con trên server (build / render / login / scrape…) — log qua /api/jobs/<id>/log */
 export type JobInfo = {
   id: number;
-  project: string; // khoá khoá-trùng: tên project, "account:<handle>" hoặc "scrape"
-  kind: "build" | "tts" | "render" | "render_preview" | "login" | "check" | "scrape";
+  project: string; // khoá khoá-trùng: tên project, "account:<handle>", "scrape" hoặc "tiktok"
+  kind: "build" | "tts" | "render" | "render_preview" | "login" | "check" | "scrape" | "tiktok" | "tiktok_login";
   status: JobStatus;
   code: number | null;
   lines: number;

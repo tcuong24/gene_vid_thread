@@ -1,23 +1,27 @@
 import React, { useEffect, useState } from "react";
 import { listProjects } from "./api/projects";
+import { Assets } from "./screens/Assets";
 import { Library } from "./screens/Library";
 import { Post } from "./screens/Post";
 import { Scrape } from "./screens/scrape";
 import { Settings } from "./screens/Settings";
+import { TikTok } from "./screens/TikTok";
 import { Video } from "./screens/Video";
 import "./styles/screens.css";
 
-type Screen = "auto" | "post" | "library" | "video" | "settings";
+type Screen = "auto" | "post" | "library" | "video" | "tiktok" | "assets" | "settings";
 
 /** "#/post/12" → {screen: "post", arg: "12"}; "#/video?project=video_002" → {screen: "video", query: {project}} */
 type Route = { screen: Screen; arg: string; query: URLSearchParams };
 
-const SCREENS: Screen[] = ["auto", "post", "library", "video", "settings"];
+const SCREENS: Screen[] = ["auto", "post", "library", "video", "tiktok", "assets", "settings"];
 
 const NAV: { screen: Screen; label: string }[] = [
   { screen: "auto", label: "Tự động cào" },
   { screen: "library", label: "Kho bài" },
   { screen: "video", label: "Cấu hình video" },
+  { screen: "tiktok", label: "Tải TikTok" },
+  { screen: "assets", label: "Tài nguyên" },
   { screen: "settings", label: "Cài đặt" },
 ];
 
@@ -82,6 +86,8 @@ export const App: React.FC = () => {
         {route.screen === "video" && (
           <Video key={route.query.get("project") ?? ""} go={go} initialProject={route.query.get("project") ?? ""} />
         )}
+        {route.screen === "tiktok" && <TikTok />}
+        {route.screen === "assets" && <Assets />}
         {route.screen === "settings" && <Settings />}
       </main>
     </div>

@@ -25,6 +25,17 @@ Endpoint:
   POST /api/scrape-jobs/<id>/run        chạy ngay (1 lượt cào một lúc, 409 nếu bận) → job + run_id; log /api/jobs/<id>/log
   GET  /api/scrape-jobs/active          lượt cào đang chạy hoặc null
   GET  /api/job-runs?job_id=&limit=     lịch sử lượt chạy
+  GET  /api/tiktok/status               {connected, username, job}: đã đăng nhập TikTok chưa (không mở trình duyệt)
+  POST /api/tiktok/login                job: mở Chrome có giao diện để tự đăng nhập TikTok (log qua /api/jobs/<id>/log)
+  POST /api/tiktok/logout               xoá session TikTok (409 nếu đang đăng nhập / tải)
+  POST /api/tiktok/download             {urls, dest, audio?, headless?}: tải video theo link vào dest (trong assets/), audio=music|sfx thì tách thêm mp3, rồi sync-public
+  GET  /api/tiktok/folders              thư mục trong assets/ {folders:[{path,name,depth,files,protected}]}; POST {action: create|rename|delete, path, name?} (rename/delete chỉ thư mục rỗng)
+  GET  /api/tiktok/run                  kết quả lượt tải gần nhất {rows, finished}; GET /api/tiktok/active: job TikTok đang chạy hoặc null
+  GET  /api/asset-library               {items:[{path,kind,size,dur,used,added}], folders}: kho asset kèm dự án đang dùng
+  POST /api/asset-library/move|rename|delete  {paths,to_dir} | {path,name} | {paths}: chuyển / đổi tên / xoá vào data/trash (asset đang dùng → bỏ qua / 409)
+  GET  /api/asset-library/duplicates    {groups:[{size, items:[{path,kind,used,added}]}], reclaimable}: asset trùng nội dung (sha256)
+  GET  /api/asset-library/trash         thùng rác {items:[{id,path,kind,size,deleted,exists}]}; POST .../trash/restore {ids} khôi phục về đường dẫn cũ; POST .../trash/purge {ids} xoá hẳn
+  POST /api/asset-library/upload?path=assets/<loại>/<thư mục>/<tên>  body = bytes file; GET|POST /api/asset-library/folders = như /api/tiktok/folders
   GET  /api/posts?q=&status=&min_likes=&period=&sort=&category=&page=&page_size=&hidden=1
   GET  /api/posts/<id>                  bài + comment (+ quyết định lọc nếu đã có project) + lịch sử cào
   PUT  /api/posts/<id>                  {category?: slug|"none"|null, hidden?: bool}
@@ -52,7 +63,7 @@ from pipeline.db import jobs as db_jobs
 from pipeline.db import posts as db_posts
 from pipeline.server.common import ApiError, _db_call, _int_id, _q_int
 from pipeline.server.jobs import Job, cancel_job, get_job, running_jobs
-from pipeline.server.routes import accounts, posts, projects, scrape_jobs
+from pipeline.server.routes import accounts, assetlib, posts, projects, scrape_jobs, tiktok
 
 DEFAULT_PORT = 8765
 
@@ -128,6 +139,25 @@ ROUTES: list[tuple[str, str, int, Callable[[Req], Any]]] = [
      lambda r: scrape_jobs.update_scrape_job(_int_id(r.args[0], "id job"), r.body())),
     ("DELETE", rf"scrape-jobs/{SEG}", 200, lambda r: scrape_jobs.delete_scrape_job(_int_id(r.args[0], "id job"))),
     ("GET", r"job-runs", 200, _job_runs),
+    ("GET", r"tiktok/status", 200, lambda r: tiktok.get_status()),
+    ("GET", r"tiktok/active", 200, lambda r: tiktok.active()),
+    ("GET", r"tiktok/run", 200, lambda r: tiktok.get_run()),
+    ("POST", r"tiktok/login", 202, lambda r: tiktok.start_login().info()),
+    ("POST", r"tiktok/logout", 200, lambda r: tiktok.do_logout()),
+    ("POST", r"tiktok/download", 202, lambda r: tiktok.start_download(r.body()).info()),
+    ("GET", r"tiktok/folders", 200, lambda r: tiktok.list_folders()),
+    ("POST", r"tiktok/folders", 200, lambda r: tiktok.edit_folder(r.body())),
+    ("GET", r"asset-library", 200, lambda r: assetlib.get_library()),
+    ("GET", r"asset-library/folders", 200, lambda r: tiktok.list_folders()),
+    ("POST", r"asset-library/folders", 200, lambda r: tiktok.edit_folder(r.body())),
+    ("POST", r"asset-library/move", 200, lambda r: assetlib.move_assets(r.body())),
+    ("POST", r"asset-library/rename", 200, lambda r: assetlib.rename_asset(r.body())),
+    ("POST", r"asset-library/delete", 200, lambda r: assetlib.delete_assets(r.body())),
+    ("POST", r"asset-library/upload", 201, lambda r: assetlib.upload_asset(r.handler, r.qs)),
+    ("GET", r"asset-library/duplicates", 200, lambda r: assetlib.get_duplicates()),
+    ("GET", r"asset-library/trash", 200, lambda r: assetlib.list_trash()),
+    ("POST", r"asset-library/trash/restore", 200, lambda r: assetlib.restore_trash(r.body())),
+    ("POST", r"asset-library/trash/purge", 200, lambda r: assetlib.purge_trash(r.body())),
     ("GET", r"posts", 200, lambda r: posts.list_posts(r.qs)),
     ("POST", r"posts/manual", 201, lambda r: posts.create_manual_post(r.body())),
     ("GET", rf"posts/{SEG}", 200, lambda r: posts.get_post(_int_id(r.args[0], "id bài"))),

@@ -20,6 +20,12 @@ SESSIONS_DIR = DATA_DIR / "sessions"  # mỗi tài khoản Threads một file <h
 DEBUG_DUMP_PATH = DATA_DIR / "debug_payload.json"
 TEMPLATE_PATH = DATA_DIR / "video_template.json"  # mẫu cấu hình cho video mới (app "Dùng làm mẫu mặc định")
 
+# Tải video TikTok (pipeline/tiktok): session Chrome đã đăng nhập, tên tài khoản, yêu cầu + kết quả lượt tải
+TIKTOK_SESSION_PATH = DATA_DIR / "tiktok_session.json"
+TIKTOK_META_PATH = DATA_DIR / "tiktok_meta.json"
+TIKTOK_REQUEST_PATH = DATA_DIR / "tiktok_request.json"
+TIKTOK_RUN_PATH = DATA_DIR / "tiktok_run.json"
+
 ASSETS_DIR = ROOT / "assets"
 PROJECTS_DIR = ROOT / "projects"
 
