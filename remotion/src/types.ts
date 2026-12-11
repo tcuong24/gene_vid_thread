@@ -12,6 +12,8 @@ export type MemeRef = {
   at: number;
   duration: number;
   position: "top" | "center";
+  /** tiếng của meme video (0..1); thiếu → 1, 0 = tắt tiếng */
+  volume?: number | null;
 };
 
 export type SfxRef = {
@@ -27,21 +29,60 @@ export type SegmentOverride = {
   source: string;
 };
 
+/** Đoạn `kind: "chat"`: tin trong ảnh chat. Một thẻ cho cả nhóm (`group`), mở tới `reveal_bottom` khi tin bắt đầu. */
+export type ChatRef = {
+  /** id ảnh (chat<k>) */
+  group: string;
+  /** relative public/, vd. "projects/<p>/chats/chat1.png" */
+  image: string;
+  /** kích thước ảnh gốc (pixel) */
+  width: number;
+  height: number;
+  /** cắt bỏ phía trên (thanh trạng thái, hoặc cả thanh tên khi style.chat_head = false) */
+  crop_top: number;
+  /** đáy tin này trong ảnh gốc */
+  reveal_bottom: number;
+  side: "L" | "R";
+};
+
+/** Ảnh trong bài/phần (chỉ để nhìn); file relative public/ */
+export type ImageRef = { file: string; width: number; height: number };
+
 export type Segment = {
   id: string;
-  kind: "post" | "comment";
+  kind: "post" | "comment" | "chat";
   author: string;
   text: string;
-  /** đường dẫn tương đối từ public/, ví dụ "projects/video_001/audio/seg_00.mp3" */
+  /** đường dẫn tương đối từ public/, ví dụ "projects/video_001/audio/seg_00.mp3"; "" = chưa tạo giọng (khung nháp) */
   audio: string;
   duration: number;
   words: Word[];
+  /** kiểu cũ (một meme); Python luôn ghi null — đọc qua `segmentMemes` */
   meme?: MemeRef | null;
+  /** nhiều meme trong một đoạn, `at` tính từ đầu đoạn */
+  memes?: MemeRef[];
   sfx?: SfxRef | null;
   /** giọng đã dùng tạo audio */
   voice?: string | null;
   override?: SegmentOverride | null;
+  /** lượt thích từ input (hiện trên card kiểu Threads); thiếu → không hiện số */
+  likes?: number | null;
+  /** chỉ có khi kind === "chat" */
+  chat?: ChatRef | null;
+  /** kind "post": số phần trong chuỗi (1 = seg_00, n = part_NN); thiếu ở timeline cũ */
+  part?: number | null;
+  /** kind "post": ảnh của phần (hiện cùng câu cuối) */
+  images?: ImageRef[] | null;
+  /** ảnh đại diện của `author`, relative public/; thiếu → hình người mặc định. Không hiện khi `anonymize` */
+  avatar?: string | null;
+  /** kind "comment": id đoạn comment gốc của nhánh (trả lời lồng, đứng liền sau nó); thiếu → comment thường */
+  reply_to?: string | null;
 };
+
+/** Mọi meme của segment (gộp `meme` kiểu cũ vào đầu `memes`). */
+export function segmentMemes(seg: Segment): MemeRef[] {
+  return seg.meme ? [seg.meme, ...(seg.memes ?? [])] : seg.memes ?? [];
+}
 
 export type MusicRef = {
   file: string;
@@ -55,7 +96,15 @@ export type Style = {
   /** cỡ chữ card bài gốc (comment nhỏ hơn 4px) */
   font_size: number;
   caption: "word" | "line" | "off";
-  caption_pos: "below" | "middle" | "bottom";
+  caption_pos: "top" | "below" | "middle" | "bottom";
+  /** giây chạy hiệu ứng thẻ ảnh chat (0.2–3.0); thiếu → 0.75 */
+  chat_anim?: number | null;
+  /** giữ thanh tên người chat ở đầu ảnh; thiếu → true */
+  chat_head?: boolean | null;
+  /** phụ đề cho đoạn chat; thiếu → false */
+  chat_caption?: boolean | null;
+  /** bài hiện dần theo câu ("off" = mỗi phần hiện cả một lần); thiếu → "sentence" */
+  post_reveal?: "sentence" | "off" | null;
 };
 
 /** Intro / outro. audio "" + duration 0 = chưa tạo giọng (không phát, không tính thời lượng) */
@@ -73,6 +122,8 @@ export type Timeline = {
   bg: string;
   music?: MusicRef | null;
   gap: number;
+  /** nghỉ giữa 2 tin cùng một ảnh chat (0–2); thiếu → 0.15 */
+  chat_gap?: number | null;
   segments: Segment[];
   style?: Style | null;
   intro?: Bumper | null;
@@ -90,7 +141,13 @@ export const DEFAULT_STYLE: Style = {
   font_size: 36,
   caption: "word",
   caption_pos: "bottom",
+  chat_anim: 0.75,
+  chat_head: true,
+  chat_caption: false,
+  post_reveal: "sentence",
 };
+
+export const DEFAULT_CHAT_GAP = 0.15;
 
 export const DEFAULT_DUCK = 0.4;
 
@@ -116,19 +173,37 @@ export function timelineParts(timeline: Timeline): TimelinePart[] {
   return parts;
 }
 
+const chatGroupOf = (p: TimelinePart | undefined): string | null =>
+  p && p.kind === "segment" && p.segment.kind === "chat" && p.segment.chat ? p.segment.chat.group : null;
+
+/** Khoảng nghỉ giữa phần i và i+1 — khớp `gap_after` trong pipeline/timeline.py:
+ * `chat_gap` nếu cả hai là tin của cùng một ảnh chat, không thì `gap`. */
+export function gapAfter(timeline: Timeline, parts: TimelinePart[], i: number): number {
+  const g = chatGroupOf(parts[i]);
+  if (g !== null && i + 1 < parts.length && g === chatGroupOf(parts[i + 1])) {
+    return timeline.chat_gap ?? DEFAULT_CHAT_GAP;
+  }
+  return timeline.gap;
+}
+
 /** Giây bắt đầu của từng phần (cùng thứ tự timelineParts) */
 export function partStarts(timeline: Timeline): number[] {
+  const parts = timelineParts(timeline);
   const starts: number[] = [];
   let t = 0;
-  for (const p of timelineParts(timeline)) {
+  parts.forEach((p, i) => {
     starts.push(t);
-    t += p.duration + timeline.gap;
-  }
+    t += p.duration + gapAfter(timeline, parts, i);
+  });
   return starts;
 }
 
 export function totalDurationSeconds(timeline: Timeline): number {
   const parts = timelineParts(timeline);
   if (parts.length === 0) return 0;
-  return parts.reduce((sum, p) => sum + p.duration, 0) + timeline.gap * (parts.length - 1);
+  let total = 0;
+  parts.forEach((p, i) => {
+    total += p.duration + (i < parts.length - 1 ? gapAfter(timeline, parts, i) : 0);
+  });
+  return total;
 }

@@ -2,7 +2,7 @@
 // Player phát bản nháp, nút Lưu gửi phần khác so với bản đã lưu (saved).
 import type { SpeechText, TimelineSettings } from "../../api/projects";
 import { VOICES } from "../../config";
-import type { Bumper, Segment, Timeline } from "../../../src/types";
+import { segmentMemes, type Bumper, type Segment, type Timeline } from "../../../src/types";
 
 export const MISSING_BG = "assets/bg/.gitkeep";
 export const baseName = (p: string) => p.split("/").pop() ?? p;
@@ -17,9 +17,19 @@ export const fmt = (sec: number): string => {
 export const defaultVoice = (kind: Segment["kind"]) => (kind === "post" ? VOICES[0] : VOICES[1]);
 
 export const segTitle = (t: Timeline, seg: Segment): string => {
-  if (seg.kind === "post") return "Bài gốc";
-  const n = t.segments.filter((s) => s.kind === "comment").indexOf(seg) + 1;
-  return `Comment ${n}`;
+  if (seg.kind === "post") return seg.id === "seg_00" ? "Bài gốc" : `Phần ${seg.part ?? Number(seg.id.replace(/^part_/, ""))}`;
+  if (seg.kind === "chat") {
+    // id chat<k>_<nn>: nn là số định danh của tin trong ảnh
+    const m = /^chat(\d+)_(\d+)$/.exec(seg.id);
+    return m ? `Ảnh ${m[1]} · tin ${Number(m[2])}` : seg.id;
+  }
+  // Trả lời lồng đánh số theo comment gốc: "Trả lời 2.1" = trả lời đầu của Comment 2
+  const heads = t.segments.filter((s) => s.kind === "comment" && !s.reply_to);
+  if (seg.reply_to) {
+    const root = heads.findIndex((s) => s.id === seg.reply_to) + 1;
+    return `Trả lời ${root}.${t.segments.filter((s) => s.reply_to === seg.reply_to).indexOf(seg) + 1}`;
+  }
+  return `Comment ${heads.indexOf(seg) + 1}`;
 };
 
 /** Lời / giọng sẽ dùng cho đoạn (override nếu có) */
@@ -43,7 +53,7 @@ export function staleParts(t: Timeline): string[] {
   const noVoice = (b?: Bumper | null) => !!b && (!b.audio || b.duration <= 0);
   if (noVoice(t.intro)) out.push("intro");
   for (const s of t.segments) {
-    if (s.override && (s.override.text !== s.text || s.override.voice !== s.voice)) out.push(s.id);
+    if (!s.audio || (s.override && (s.override.text !== s.text || s.override.voice !== s.voice))) out.push(s.id);
   }
   if (noVoice(t.outro)) out.push("outro");
   return out;
@@ -71,8 +81,8 @@ export function diffSettings(saved: Timeline, draft: Timeline): TimelineSettings
   for (const s of draft.segments) {
     const old = savedById.get(s.id);
     if (!old) continue;
-    if (!same(s.meme, old.meme) || !same(s.sfx, old.sfx)) {
-      (body.media ??= {})[s.id] = { meme: s.meme ?? null, sfx: s.sfx ?? null };
+    if (!same(segmentMemes(s), segmentMemes(old)) || !same(s.sfx, old.sfx)) {
+      (body.media ??= {})[s.id] = { memes: segmentMemes(s), sfx: s.sfx ?? null };
     }
     if (!same(s.override, old.override)) {
       (body.overrides ??= {})[s.id] = s.override ? { text: s.override.text, voice: s.override.voice } : null;

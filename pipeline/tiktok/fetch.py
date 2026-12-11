@@ -159,6 +159,17 @@ def play_urls(item: dict[str, Any]) -> list[str]:
     return seen
 
 
+def music_urls(item: dict[str, Any]) -> list[str]:
+    """Link nhạc gốc đầy đủ (không bị cắt theo độ dài video). Rỗng nếu TikTok không cho (nhạc bản quyền…)."""
+    music = item.get("music") or {}
+    out: list[str] = []
+    for key in ("playUrl", "playUrlBackup"):
+        v = music.get(key)
+        if isinstance(v, str) and v and v not in out:
+            out.append(v)
+    return out
+
+
 def item_info(item: dict[str, Any]) -> dict[str, str]:
     return {
         "id": str(item.get("id") or ""),

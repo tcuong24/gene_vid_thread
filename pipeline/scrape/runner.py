@@ -14,6 +14,7 @@ from pipeline.db import jobs as db_jobs
 from pipeline.db.accounts import set_account_status, touch_account_used
 from pipeline.paths import DATA_DIR, rel
 from pipeline.scrape.browser import LoginWall, dump_debug, pause, session_browser, visit
+from pipeline.scrape.media import save_scraped_media
 from pipeline.scrape.parse import normalize_payload
 from pipeline.scrape.sources import discover
 
@@ -26,12 +27,20 @@ def _print(msg: str) -> None:
 
 
 def _fails_filter(job: dict[str, Any], likes: int | None, replies: int | None) -> str | None:
-    """Lý do không đạt lọc (None = đạt hoặc chưa biết số liệu)."""
+    """Lý do không đạt lọc (None = đạt hoặc chưa biết số liệu). Job dán link: lấy đúng bài đã dán, không lọc."""
+    if job["source"] == "urls":
+        return None
     if likes is not None and likes < job["min_likes"]:
         return f"{likes} like < {job['min_likes']}"
     if replies is not None and replies < job["min_comments"]:
         return f"{replies} comment < {job['min_comments']}"
     return None
+
+
+def _filter_label(job: dict[str, Any]) -> str:
+    if job["source"] == "urls":
+        return "không lọc tương tác"
+    return f"≥{job['min_likes']} like, ≥{job['min_comments']} comment"
 
 
 class _Run:
@@ -91,6 +100,9 @@ class _Run:
             scraped=True, posted_at=meta["posted_at"], job_run_id=self.run_id,
         )
         db.upsert_comments(self.conn, post_id=post_id, scrape_id=scrape_id, comments=data["comments"])
+        # Phần tự nối + ảnh (tải ngay, link CDN hết hạn)
+        await save_scraped_media(self.conn, post_id=post_id, shortcode=cand["code"], data=data, context=context,
+                                 log=self.log)
         db_jobs.set_category_if_empty(self.conn, post_id, job["category"])
         db.finish_scrape(self.conn, scrape_id, status="ok", post_id=post_id, payload_count=meta["payload_count"],
                          reply_count_seen=meta["reply_count"], comments_found=len(data["comments"]))
@@ -123,7 +135,7 @@ async def run_job(job_id: int, run_id: int, *, log: Log = _print) -> dict[str, i
         raise RuntimeError("Không có tài khoản nào dùng được (cần bật + đã đăng nhập, status ok).")
     run = _Run(conn, job, run_id, log)
     log(f"Job “{job['name']}” · nguồn {job['source']} · tối đa {job['max_posts']} bài mới · "
-        f"≥{job['min_likes']} like, ≥{job['min_comments']} comment")
+        f"{_filter_label(job)}")
 
     candidates: list[dict[str, Any]] | None = None
     idx = 0
@@ -181,3 +193,15 @@ def main(job_id: int, run_id: int | None) -> int:
         return 1
     db_jobs.finish_job_run(conn, run_id, status="ok", **counts)
     return 0
+
+
+if __name__ == "__main__":
+    # Job theo user / từ khoá lọc like + comment; job dán link thì lấy đúng bài đã dán
+    base = {"min_likes": 100, "min_comments": 3}
+    for src in ("feed", "users", "search"):
+        assert _fails_filter({**base, "source": src}, 14, 9) == "14 like < 100", src
+        assert _fails_filter({**base, "source": src}, 200, 0) == "0 comment < 3", src
+        assert _fails_filter({**base, "source": src}, None, None) is None, src
+    assert _fails_filter({**base, "source": "urls"}, 14, 0) is None
+    assert "like" not in _filter_label({**base, "source": "urls"}) and "≥100 like" in _filter_label({**base, "source": "feed"})
+    print("runner.py smoke ok")

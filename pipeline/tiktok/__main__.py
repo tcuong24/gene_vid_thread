@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -66,6 +67,24 @@ def cmd_download(
             headless=bool(req.get("headless", True)),
         ))
     except (OSError, ValueError, RuntimeError) as exc:
+        _fail(exc)
+    raise typer.Exit(code=code)
+
+
+@cli.command("meme")
+def cmd_meme(
+    items: Path = typer.Argument(..., help="JSON [{keyword, seconds, name?, start?}]"),
+    dest: str = typer.Option("assets/meme/tiktok", "--dest", help="Thư mục lưu (trong assets/)"),
+    limit: int = typer.Option(8, "--limit", help="Số kết quả tìm kiếm xét cho mỗi từ khóa"),
+    headed: bool = typer.Option(False, "--headed", help="Hiện cửa sổ trình duyệt (để xử lý CAPTCHA)"),
+) -> None:
+    """Tìm meme theo từ khóa trên TikTok, tải video có độ dài gần nhất rồi cắt đúng số giây."""
+    from pipeline.tiktok import meme
+
+    try:
+        data = json.loads(items.read_text(encoding="utf-8"))
+        code = asyncio.run(meme.fetch_memes(data, dest, per_keyword=limit, headless=not headed))
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
         _fail(exc)
     raise typer.Exit(code=code)
 

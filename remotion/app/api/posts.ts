@@ -1,6 +1,6 @@
 // Bài trong kho (Kho bài / Chi tiết bài).
 import { api, qs } from "./client";
-import type { JobInfo, PostDetail, PostList, PostStatus } from "./types";
+import type { JobInfo, Pick, PostDetail, PostList, PostStatus } from "./types";
 
 export type PostQuery = {
   q?: string;
@@ -23,6 +23,16 @@ export const getPost = (id: number): Promise<PostDetail> => api<PostDetail>(`/po
 export const updatePost = (id: number, patch: { category?: string | null; hidden?: boolean }): Promise<PostDetail> =>
   api<PostDetail>(`/posts/${id}`, { method: "PUT", body: patch });
 
+/** Chọn / loại comment bằng tay (comment không gửi giữ nguyên); build sau dùng lựa chọn này */
+export const setPicks = (
+  id: number,
+  body: { picks: { id: number; pick: Pick | null; rank?: number | null }[]; fill?: boolean },
+): Promise<PostDetail> => api<PostDetail>(`/posts/${id}/picks`, { method: "PUT", body });
+
+/** Loại / lấy lại một phần tự nối của chuỗi bài; build lại mới áp dụng */
+export const setPartExcluded = (id: number, idx: number, excluded: boolean): Promise<{ ok: true }> =>
+  api<{ ok: true }>(`/posts/${id}/parts/${idx}`, { method: "PUT", body: { excluded } });
+
 export type ManualPostInput = {
   author: string;
   text: string;
@@ -35,8 +45,9 @@ export const createManualPost = (body: ManualPostInput): Promise<PostDetail> =>
   api<PostDetail>("/posts/manual", { method: "POST", body });
 
 /** "Tạo video từ bài này": build.py --post <id> vào project → job build (log SSE) */
-export const startPostVideo = (id: number, project: string, gap?: number): Promise<JobInfo> =>
-  api<JobInfo>(`/posts/${id}/video`, { method: "POST", body: { project, ...(gap !== undefined ? { gap } : {}) } });
+/** `draft`: chỉ lọc comment + dựng khung timeline, chưa tạo giọng (tạo ở màn Cấu hình video) */
+export const startPostVideo = (id: number, project: string, opts: { draft?: boolean } = {}): Promise<JobInfo> =>
+  api<JobInfo>(`/posts/${id}/video`, { method: "POST", body: { project, ...opts } });
 
 /** "@a | 120 | nội dung" mỗi dòng → comment; dòng sai định dạng → lỗi kèm số dòng */
 export function parseManualComments(raw: string): ManualPostInput["comments"] {

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, Iterable
+from typing import Any
 
-from pipeline.analyze import AnalysisResult, text_hash
+from pipeline.analyze import AnalysisResult
 from pipeline.db.core import now_iso
 
 
@@ -118,50 +118,20 @@ def finish_scrape(
     conn.commit()
 
 
-def upsert_comments(
-    conn: sqlite3.Connection,
-    *,
-    post_id: int,
-    scrape_id: int | None,
-    comments: Iterable[dict[str, Any]],
-) -> list[int]:
-    """Trả về comment id theo đúng thứ tự đầu vào (trùng → cùng id)."""
-    ts = now_iso()
-    ids: list[int] = []
-    for c in comments:
-        author = str(c["author"])
-        text = str(c["text"])
-        likes = int(c.get("likes") or 0)
-        h = text_hash(text)
-        row = conn.execute(
-            "SELECT id FROM comments WHERE post_id = ? AND author = ? AND text_hash = ?",
-            (post_id, author, h),
-        ).fetchone()
-        if row is None:
-            # input.json đã xuất là text sau clean → chạy lại --manual khớp về comment gốc
-            row = conn.execute(
-                """SELECT c.id FROM comments c
-                   JOIN comment_decisions d ON d.comment_id = c.id
-                   WHERE c.post_id = ? AND c.author = ? AND d.text_clean = ?
-                   ORDER BY d.analysis_run_id DESC LIMIT 1""",
-                (post_id, author, text),
-            ).fetchone()
-        if row is None:
-            cur = conn.execute(
-                """INSERT INTO comments
-                   (post_id, first_scrape_id, author, text_raw, text_hash, likes,
-                    first_seen_at, last_seen_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (post_id, scrape_id, author, text, h, likes, ts, ts),
-            )
-            ids.append(int(cur.lastrowid))
-        else:
-            cid = int(row["id"])
-            conn.execute(
-                "UPDATE comments SET likes = ?, last_seen_at = ? WHERE id = ?", (likes, ts, cid)
-            )
-            ids.append(cid)
-    return ids
+def manual_picks(conn: sqlite3.Connection, comment_ids: list[int]) -> tuple[dict[int, tuple[str, int | None]], bool]:
+    """Lựa chọn tay của các comment: ({comment_id: (pick, rank)}, manual_fill của bài)."""
+    if not comment_ids:
+        return {}, False
+    marks = ",".join("?" * len(comment_ids))
+    rows = conn.execute(
+        f"SELECT id, post_id, manual_pick, manual_rank FROM comments WHERE id IN ({marks})", comment_ids
+    ).fetchall()
+    picks = {int(x["id"]): (x["manual_pick"], x["manual_rank"]) for x in rows if x["manual_pick"]}
+    fill = False
+    if rows:
+        post = conn.execute("SELECT manual_fill FROM threads_posts WHERE id = ?", (rows[0]["post_id"],)).fetchone()
+        fill = bool(post and post["manual_fill"])
+    return picks, fill
 
 
 # --- Project + phân tích ---
@@ -283,6 +253,126 @@ def finish_run(
         (status, output_rel, duration_s, error, log_rel, now_iso(), run_id),
     )
     conn.commit()
+
+
+# --- Quản lý project (màn Project của app): đọc tổng quan, đổi tên / nhân bản / thùng rác ---
+# Các hàm ghi ở đây KHÔNG commit: route gom nhiều bước (đổi thư mục + DB) rồi tự commit / rollback.
+
+_RUN_COLS = "r.id, r.kind, r.status, r.error, r.output_rel, r.log_rel, r.duration_s, r.started_at, r.finished_at"
+
+
+def project_overview(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """{tên: {post_id, author, text, last_run}} cho mọi project trong DB.
+
+    last_run = lượt build/render mới nhất, bỏ qua dòng error='busy' (bấm khi đang bận, chưa chạy thật).
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for r in conn.execute(
+        """SELECT p.id, p.name, p.post_id, t.author, t.text_raw
+           FROM projects p LEFT JOIN threads_posts t ON t.id = p.post_id"""
+    ):
+        out[r["name"]] = {"id": r["id"], "post_id": r["post_id"], "author": r["author"],
+                          "text": r["text_raw"], "last_run": None}
+    by_id = {v["id"]: v for v in out.values()}
+    for r in conn.execute(
+        f"""SELECT r.project_id, {_RUN_COLS} FROM runs r
+            WHERE r.id IN (SELECT MAX(id) FROM runs WHERE COALESCE(error, '') != 'busy' GROUP BY project_id)"""
+    ):
+        item = by_id.get(r["project_id"])
+        if item is not None:
+            run = dict(r)
+            run.pop("project_id")
+            item["last_run"] = run
+    return out
+
+
+def project_runs(conn: sqlite3.Connection, name: str, limit: int = 20) -> list[dict[str, Any]]:
+    """Lịch sử build/render của project, mới trước (bỏ dòng 'busy')."""
+    return [dict(r) for r in conn.execute(
+        f"""SELECT {_RUN_COLS} FROM runs r JOIN projects p ON p.id = r.project_id
+            WHERE p.name = ? AND COALESCE(r.error, '') != 'busy' ORDER BY r.id DESC LIMIT ?""",
+        (name, limit),
+    )]
+
+
+def _replace_project_prefix(conn: sqlite3.Connection, project_id: int, old: str, new: str) -> None:
+    """Đổi 'projects/<old>/…' → 'projects/<new>/…' trong các cột đường dẫn của một project.
+
+    So khớp bằng substr (không dùng LIKE: '_' trong tên project là ký tự đại diện của LIKE).
+    """
+    o, n = f"projects/{old}/", f"projects/{new}/"
+    for table, col in (("segments", "audio_rel"), ("runs", "output_rel"), ("runs", "log_rel"),
+                       ("analysis_runs", "summary_rel")):
+        conn.execute(
+            f"UPDATE {table} SET {col} = ? || substr({col}, ?) WHERE project_id = ? AND substr({col}, 1, ?) = ?",
+            (n, len(o) + 1, project_id, len(o), o),
+        )
+    # args_json của render có {"out": "projects/<old>/render/out.mp4"}; dấu " phía trước giữ đúng ranh giới
+    conn.execute(
+        "UPDATE runs SET args_json = replace(args_json, ?, ?) WHERE project_id = ? AND instr(args_json, ?) > 0",
+        (f'"{o}', f'"{n}', project_id, f'"{o}'),
+    )
+
+
+def project_row(conn: sqlite3.Connection, name: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT id, name, post_id, active_analysis_id FROM projects WHERE name = ?", (name,)
+    ).fetchone()
+
+
+def rename_project_rows(conn: sqlite3.Connection, old: str, new: str) -> bool:
+    """Đổi tên project trong DB + mọi đường dẫn projects/<old>/. False nếu DB chưa có project này."""
+    row = project_row(conn, old)
+    if row is None:
+        return False
+    conn.execute(
+        "UPDATE projects SET name = ?, timeline_rel = ?, updated_at = ? WHERE id = ?",
+        (new, f"projects/{new}/timeline.json", now_iso(), row["id"]),
+    )
+    _replace_project_prefix(conn, int(row["id"]), old, new)
+    return True
+
+
+def copy_project_row(conn: sqlite3.Connection, src: str, dst: str) -> int:
+    """Dòng project mới `dst` cùng bài + bản phân tích active với `src` (segments/asset do sync_timeline điền)."""
+    row = project_row(conn, src)
+    ts = now_iso()
+    cur = conn.execute(
+        """INSERT INTO projects (name, post_id, active_analysis_id, timeline_rel, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (dst, row["post_id"] if row else None, row["active_analysis_id"] if row else None,
+         f"projects/{dst}/timeline.json", ts, ts),
+    )
+    return int(cur.lastrowid)
+
+
+def trash_project_row(conn: sqlite3.Connection, name: str, trashed_name: str) -> dict[str, Any] | None:
+    """Project vào thùng rác: đổi tên dòng thành `trashed_name`, bỏ gắn bài (post_id=NULL → bài trở lại
+    "chưa có project"), xoá asset_usages (asset không còn tính là đang dùng). Giữ runs/segments/phân tích.
+    Trả {post_id} cũ để khôi phục; None nếu DB chưa có project này."""
+    row = project_row(conn, name)
+    if row is None:
+        return None
+    conn.execute(
+        "UPDATE projects SET name = ?, post_id = NULL, updated_at = ? WHERE id = ?",
+        (trashed_name, now_iso(), row["id"]),
+    )
+    conn.execute("DELETE FROM asset_usages WHERE project_id = ?", (row["id"],))
+    return {"post_id": row["post_id"]}
+
+
+def restore_project_row(conn: sqlite3.Connection, trashed_name: str, name: str, post_id: int | None) -> bool:
+    """Ngược trash_project_row (asset_usages do sync_timeline dựng lại). False nếu không thấy dòng."""
+    row = project_row(conn, trashed_name)
+    if row is None:
+        return False
+    if post_id is not None and conn.execute("SELECT 1 FROM threads_posts WHERE id = ?", (post_id,)).fetchone() is None:
+        post_id = None  # bài đã bị xoá khỏi kho trong lúc project nằm thùng rác
+    conn.execute(
+        "UPDATE projects SET name = ?, post_id = ?, updated_at = ? WHERE id = ?",
+        (name, post_id, now_iso(), row["id"]),
+    )
+    return True
 
 
 # --- Danh mục (gán tay) ---

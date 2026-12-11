@@ -144,7 +144,7 @@ export const Library: React.FC<{ go: (hash: string) => void }> = ({ go }) => {
   );
 
   return (
-    <div className="screen library">
+    <div className={`screen library ${view === "card" ? "view-card" : "view-table"}`}>
       <form className="filters" onSubmit={(e) => e.preventDefault()} onReset={resetAll}>
         <h1>Kho bài</h1>
         <span className="muted">{list ? `${list.total} bài` : "…"}</span>
@@ -218,7 +218,11 @@ export const Library: React.FC<{ go: (hash: string) => void }> = ({ go }) => {
                     </td>
                     <td className="post-cell">
                       <button type="button" className="link-cell" onClick={() => go(`#/post/${r.id}`)}>
-                        <span className="strong">@{r.author}</span>
+                        <span className="strong">
+                          @{r.author}
+                          {r.parts_count > 0 && <span className="tag sm" title="Bài nối thành chuỗi (tác giả tự trả lời)">{r.parts_count + 1} phần</span>}
+                          {r.media_count > 0 && <span className="tag sm" title="Ảnh đã tải của bài">🖼 {r.media_count}</span>}
+                        </span>
                         <span className="soft clamp">{r.text}</span>
                       </button>
                     </td>
@@ -245,7 +249,7 @@ export const Library: React.FC<{ go: (hash: string) => void }> = ({ go }) => {
             {rows.map((r) => (
               <article key={r.id} className={`card lib-card ${r.status === "error" ? "card-error" : ""}`}>
                 <div className="post-author">
-                  <div className="avatar big" aria-hidden="true">{r.author.charAt(0).toUpperCase()}</div>
+                  <div className="avatar big" aria-hidden="true">{r.avatar ? <img src={r.avatar} alt="" loading="lazy" /> : r.author.charAt(0).toUpperCase()}</div>
                   <div className="col grow">
                     <span className="strong">@{r.author}</span>
                     <span className="muted small">Đăng {fmtTime(r.posted_at)} · cào {fmtTime(r.scraped_at)}</span>

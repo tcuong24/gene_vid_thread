@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import re
 from http import HTTPStatus
+from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
 from pipeline import db
 from pipeline.db import posts as db_posts
+from pipeline.paths import MEDIA_DIR
 from pipeline.server.common import ApiError, _db_call, _q_enum, _q_int, _validation_message
 
 CATEGORY_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
@@ -55,6 +57,42 @@ def update_post(post_id: int, body: dict[str, Any]) -> dict[str, Any]:
     return get_post(post_id)
 
 
+def set_picks(post_id: int, body: dict[str, Any]) -> dict[str, Any]:
+    """Chọn / loại comment bằng tay; lần build sau (--post) dùng lựa chọn này."""
+    try:
+        data = db_posts.PicksIn.model_validate(body)
+    except ValidationError as exc:
+        raise ApiError(HTTPStatus.BAD_REQUEST, _validation_message(exc)) from exc
+    if not _db_call(db_posts.set_picks, post_id, data):
+        raise ApiError(HTTPStatus.NOT_FOUND, f"Không có bài {post_id}")
+    return get_post(post_id)
+
+
+def set_part_excluded(post_id: int, idx: int, body: dict[str, Any]) -> dict[str, Any]:
+    """PUT /api/posts/<id>/parts/<idx> {excluded}: loại / lấy lại một phần tự nối (build sau mới áp dụng)."""
+    excluded = body.get("excluded")
+    if not isinstance(excluded, bool):
+        raise ApiError(HTTPStatus.BAD_REQUEST, "`excluded` phải là true/false")
+    if not _db_call(db.set_part_excluded, post_id, idx, excluded):
+        raise ApiError(HTTPStatus.NOT_FOUND, f"Bài {post_id} không có phần {idx}")
+    return {"ok": True}
+
+
+_MEDIA_NAME = re.compile(r"[A-Za-z0-9_-]+")
+_MEDIA_FILE = re.compile(r"[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp|heic)")
+_MEDIA_TYPES = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp", "heic": "image/heic"}
+
+
+def media_file(shortcode: str, name: str) -> tuple[Path, str]:
+    """GET /api/media/<shortcode>/<file>: ảnh bài đã tải trong `data/media/` (chỉ tên an toàn, không `..`)."""
+    if not _MEDIA_NAME.fullmatch(shortcode) or not (m := _MEDIA_FILE.fullmatch(name)):
+        raise ApiError(HTTPStatus.BAD_REQUEST, "Tên ảnh không hợp lệ")
+    path = MEDIA_DIR / shortcode / name
+    if not path.is_file():
+        raise ApiError(HTTPStatus.NOT_FOUND, f"Không có ảnh {shortcode}/{name}")
+    return path, _MEDIA_TYPES[m.group(1).lower()]
+
+
 def create_manual_post(body: dict[str, Any]) -> dict[str, Any]:
     try:
         data = db_posts.ManualPost.model_validate(body)
@@ -83,7 +121,7 @@ def start_post_video(post_id: int, body: dict[str, Any]) -> dict[str, Any]:
         raise ApiError(HTTPStatus.BAD_REQUEST, "Thiếu `project`")
     project = projects._check_project(project.strip())
     get_post(post_id)  # 404 nếu không có bài
-    opts = {k: body[k] for k in ("max_comments", "post_voice", "comment_voice", "gap") if k in body}
+    opts = {k: body[k] for k in ("max_comments", "post_voice", "comment_voice", "gap", "draft") if k in body}
     job = projects.start_build(project, {**opts, "post_id": post_id})
     job.meta.update({"post_id": post_id})
     return job.info()

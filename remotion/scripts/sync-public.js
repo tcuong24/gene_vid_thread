@@ -26,25 +26,46 @@ const pairs = [
 ];
 
 function rimraf(p) {
-  if (!fs.existsSync(p)) return;
   fs.rmSync(p, { recursive: true, force: true });
 }
 
-function copyRecursive(src, dest, skip) {
+const statOrNull = (p) => fs.lstatSync(p, { throwIfNoEntry: false });
+
+/**
+ * Làm `dest` giống `src`: chỉ chép file đã đổi, gỡ thứ thừa; file không đổi thì không đụng.
+ * Không xoá cả thư mục rồi chép lại: Vite theo dõi public/, thấy file bị xoá thì trong chốc lát trả index.html
+ * thay cho timeline.json → app báo "chưa có timeline" ngay sau khi tạo giọng.
+ */
+function mirror(src, dest, skip) {
+  const d0 = statOrNull(dest);
+  if (d0 && !d0.isDirectory()) rimraf(dest);
   fs.mkdirSync(dest, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    if (skip && skip(entry)) continue;
+  const entries = fs.readdirSync(src, { withFileTypes: true }).filter((e) => !(skip && skip(e)));
+  const keep = new Set(entries.map((e) => e.name));
+  for (const name of fs.readdirSync(dest)) {
+    if (!keep.has(name)) fs.rmSync(path.join(dest, name), { recursive: true, force: true });
+  }
+  for (const entry of entries) {
     const s = path.join(src, entry.name);
     const d = path.join(dest, entry.name);
-    if (entry.isDirectory()) copyRecursive(s, d, skip);
-    else fs.copyFileSync(s, d);
+    if (entry.isDirectory()) {
+      mirror(s, d, skip);
+      continue;
+    }
+    const from = fs.statSync(s);
+    const to = statOrNull(d);
+    if (to && !to.isFile()) fs.rmSync(d, { recursive: true, force: true });
+    // Bản chép mang đúng mtime của nguồn → cùng cỡ + cùng mtime = không đổi
+    else if (to && to.size === from.size && Math.abs(to.mtimeMs - from.mtimeMs) < 2) continue;
+    fs.copyFileSync(s, d);
+    fs.utimesSync(d, from.atime, from.mtime);
   }
 }
 
 function linkOrCopy(src, dest, { copyOnly = false, skip } = {}) {
-  rimraf(dest);
   const preferCopy = copyOnly || os.platform() === "win32";
   if (!preferCopy) {
+    rimraf(dest);
     try {
       fs.symlinkSync(src, dest, "dir");
       console.log(`symlink: ${dest} -> ${src}`);
@@ -53,16 +74,20 @@ function linkOrCopy(src, dest, { copyOnly = false, skip } = {}) {
       console.warn(`symlink thất bại (${err.message}), fallback copy...`);
     }
   }
-  copyRecursive(src, dest, skip);
+  mirror(src, dest, skip);
   console.log(`copied: ${src} -> ${dest}`);
 }
 
-fs.mkdirSync(publicDir, { recursive: true });
-for (const { src, dest, ...opts } of pairs) {
-  if (!fs.existsSync(src)) {
-    console.warn(`Bỏ qua (không tồn tại): ${src}`);
-    continue;
+if (require.main === module) {
+  fs.mkdirSync(publicDir, { recursive: true });
+  for (const { src, dest, ...opts } of pairs) {
+    if (!fs.existsSync(src)) {
+      console.warn(`Bỏ qua (không tồn tại): ${src}`);
+      continue;
+    }
+    linkOrCopy(src, dest, opts);
   }
-  linkOrCopy(src, dest, opts);
+  console.log("sync-public xong.");
 }
-console.log("sync-public xong.");
+
+module.exports = { mirror };

@@ -1,4 +1,4 @@
-"""TTS edge-tts + word timings + cache."""
+"""TTS edge-tts hoặc VieNeu (`vieneu:<tên>`) + word timings + cache."""
 
 from __future__ import annotations
 
@@ -14,10 +14,15 @@ from typing import Any
 import edge_tts
 from rich.console import Console
 
+from pipeline import vieneu
+from pipeline.clean import collapse_spaces
+
 console = Console()
 
-DEFAULT_POST_VOICE = "vi-VN-HoaiMyNeural"
-DEFAULT_COMMENT_VOICE = "vi-VN-NamMinhNeural"
+# Máy có app VieNeu thì mặc định đọc bằng VieNeu, không thì giữ edge-tts
+_USE_VIENEU = vieneu.available()
+DEFAULT_POST_VOICE = "vieneu:Ngọc Huyền" if _USE_VIENEU else "vi-VN-HoaiMyNeural"
+DEFAULT_COMMENT_VOICE = "vieneu:Hải Đăng" if _USE_VIENEU else "vi-VN-NamMinhNeural"
 
 # 100-nanosecond units -> seconds
 HNS = 10_000_000
@@ -58,7 +63,8 @@ def probe_duration(audio_path: Path) -> float:
 
 
 def cache_key(text: str, voice: str) -> str:
-    h = hashlib.sha256(f"{voice}\n{text}".encode("utf-8")).hexdigest()[:16]
+    """Khoá theo lời đọc (đã gộp khoảng trắng): xuống dòng trong bài chỉ để hiện, không làm đổi khoá."""
+    h = hashlib.sha256(f"{voice}\n{collapse_spaces(text)}".encode("utf-8")).hexdigest()[:16]
     return h
 
 
@@ -154,6 +160,19 @@ async def _stream_with_retry(
     raise RuntimeError(f"TTS thất bại sau {retries} lần: {last_err}")
 
 
+def _vieneu_mp3(text: str, voice: str, out_mp3: Path) -> None:
+    """VieNeu xuất wav → đổi sang mp3 cho khớp phần còn lại của pipeline."""
+    wav = out_mp3.with_suffix(".wav")
+    try:
+        vieneu.generate_wav(text, voice, wav)
+        subprocess.run(
+            [require_ffmpeg(), "-v", "error", "-y", "-i", str(wav), "-b:a", "128k", str(out_mp3)],
+            check=True,
+        )
+    finally:
+        wav.unlink(missing_ok=True)
+
+
 async def synthesize_one(
     text: str,
     voice: str,
@@ -162,9 +181,10 @@ async def synthesize_one(
     *,
     fresh: bool = False,
 ) -> dict[str, Any]:
-    """Sinh mp3 + words; cache theo hash(text+voice). `fresh`: bỏ qua cache, gọi edge-tts lại và ghi đè cache."""
+    """Sinh mp3 + words; cache theo hash(text+voice). `fresh`: bỏ qua cache, tạo lại và ghi đè cache."""
     out_mp3.parent.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
+    text = collapse_spaces(text)
     key = cache_key(text, voice)
     cached_mp3 = cache_dir / f"{key}.mp3"
     cached_meta = cache_dir / f"{key}.json"
@@ -176,8 +196,13 @@ async def synthesize_one(
         meta["duration"] = probe_duration(out_mp3)
         return meta
 
-    audio_chunks, boundaries = await _stream_with_retry(text, voice)
-    cached_mp3.write_bytes(b"".join(audio_chunks))
+    if voice.startswith(vieneu.PREFIX):
+        # VieNeu không trả mốc từng từ → words chia theo ký tự
+        boundaries: list[dict[str, float]] = []
+        await asyncio.to_thread(_vieneu_mp3, text, voice, cached_mp3)
+    else:
+        audio_chunks, boundaries = await _stream_with_retry(text, voice)
+        cached_mp3.write_bytes(b"".join(audio_chunks))
     shutil.copy2(cached_mp3, out_mp3)
     duration = probe_duration(out_mp3)
     words = _merge_boundaries_to_words(text, boundaries, duration)
@@ -243,3 +268,7 @@ def synthesize_many_sync(
 if __name__ == "__main__":
     require_ffprobe()
     console.print("[green]ffprobe OK[/green]")
+    # Xuống dòng chỉ để hiện: cùng khoá cache với bản một dòng (không phải tạo giọng lại)
+    assert cache_key("a b\n\n1. c", "V") == cache_key("a b 1. c", "V") != cache_key("a b 1. d", "V")
+    assert cache_key("a b", "V") == hashlib.sha256(b"V\na b").hexdigest()[:16]  # khoá cũ không đổi
+    console.print("tts.py smoke ok")

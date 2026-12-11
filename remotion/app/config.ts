@@ -1,7 +1,19 @@
 // Hằng số dùng chung giữa các màn (không phải dữ liệu mẫu).
 import type { ScrapeJobInput, Source } from "./api/types";
 
-export const VOICES = ["vi-VN-HoaiMyNeural", "vi-VN-NamMinhNeural"];
+// Hai mục đầu = giọng mặc định bài gốc / comment (khớp pipeline/tts.py)
+export const VOICES = [
+  "vieneu:Ngọc Huyền",
+  "vieneu:Hải Đăng",
+  "vieneu:Trúc Ly",
+  "vieneu:Mai Anh",
+  "vieneu:Thùy Dung",
+  "vieneu:Thiện Minh",
+  "vieneu:Quốc Tuấn",
+  "vieneu:Adam bựa",
+  "vi-VN-HoaiMyNeural",
+  "vi-VN-NamMinhNeural",
+];
 
 export const SOURCE_LABEL: Record<Source, string> = {
   feed: "Feed “Dành cho bạn”",

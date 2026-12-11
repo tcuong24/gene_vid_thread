@@ -3,6 +3,7 @@ import { VOICES } from "../../config";
 import { Field } from "../../ui";
 import type { Bumper, Timeline } from "../../../src/types";
 import { withBumper } from "./draft";
+import { VoicePicker } from "./VoicePicker";
 
 type Props = {
   draft: Timeline;
@@ -12,6 +13,7 @@ type Props = {
   onListen: (partId: string) => void;
   saveDefault: boolean;
   onSaveDefault: (on: boolean) => void;
+  onError: (msg: string) => void;
 };
 
 const BumperField: React.FC<{
@@ -23,7 +25,8 @@ const BumperField: React.FC<{
   busy: boolean;
   onSet: (b: Bumper | null) => void;
   onListen: () => void;
-}> = ({ id, label, placeholder, bumper, stale, busy, onSet, onListen }) => {
+  onError: (msg: string) => void;
+}> = ({ id, label, placeholder, bumper, stale, busy, onSet, onListen, onError }) => {
   const voice = bumper?.voice ?? VOICES[0];
   const display = bumper?.display ?? "big";
   return (
@@ -40,9 +43,8 @@ const BumperField: React.FC<{
       </Field>
       <div className="form-grid two">
         <Field label="Giọng" id={`bv-${id}`}>
-          <select id={`bv-${id}`} value={voice} disabled={busy || !bumper} onChange={(e) => onSet(withBumper(bumper, { text: bumper?.text ?? "", voice: e.target.value, display }))}>
-            {VOICES.map((v) => (<option key={v}>{v}</option>))}
-          </select>
+          <VoicePicker id={`bv-${id}`} label={`Giọng ${label}`} value={voice} disabled={busy || !bumper} onError={onError}
+            onChange={(v) => onSet(withBumper(bumper, { text: bumper?.text ?? "", voice: v, display }))} />
         </Field>
         <Field label="Hiển thị" id={`bd-${id}`}>
           <select id={`bd-${id}`} value={display} disabled={busy || !bumper} onChange={(e) => onSet(withBumper(bumper, { text: bumper?.text ?? "", voice, display: e.target.value as Bumper["display"] }))}>
@@ -61,7 +63,7 @@ const BumperField: React.FC<{
   );
 };
 
-export const IntroTab: React.FC<Props> = ({ draft, stale, busy, onChange, onListen, saveDefault, onSaveDefault }) => (
+export const IntroTab: React.FC<Props> = ({ draft, stale, busy, onChange, onListen, saveDefault, onSaveDefault, onError }) => (
   <div className="form-stack pad">
     <BumperField
       id="intro"
@@ -72,6 +74,7 @@ export const IntroTab: React.FC<Props> = ({ draft, stale, busy, onChange, onList
       busy={busy}
       onSet={(b) => onChange({ intro: b })}
       onListen={() => onListen("intro")}
+      onError={onError}
     />
     <BumperField
       id="outro"
@@ -82,6 +85,7 @@ export const IntroTab: React.FC<Props> = ({ draft, stale, busy, onChange, onList
       busy={busy}
       onSet={(b) => onChange({ outro: b })}
       onListen={() => onListen("outro")}
+      onError={onError}
     />
     <label className="check">
       <input type="checkbox" checked={saveDefault} onChange={(e) => onSaveDefault(e.target.checked)} />

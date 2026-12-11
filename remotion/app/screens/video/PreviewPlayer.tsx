@@ -25,7 +25,7 @@ export const PreviewPlayer = forwardRef<PlayerRef, Props>(({ project, timeline, 
       compositionWidth={1080}
       compositionHeight={1920}
       className="player-box"
-      style={{ width: "100%", aspectRatio: "9 / 16" }}
+      style={{ aspectRatio: "9 / 16" }}
       controls
       acknowledgeRemotionLicense
     />

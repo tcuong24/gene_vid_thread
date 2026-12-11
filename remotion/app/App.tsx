@@ -3,25 +3,29 @@ import { listProjects } from "./api/projects";
 import { Assets } from "./screens/Assets";
 import { Library } from "./screens/Library";
 import { Post } from "./screens/Post";
+import { Projects } from "./screens/Projects";
 import { Scrape } from "./screens/scrape";
 import { Settings } from "./screens/Settings";
 import { TikTok } from "./screens/TikTok";
+import { Trash } from "./screens/Trash";
 import { Video } from "./screens/Video";
 import "./styles/screens.css";
 
-type Screen = "auto" | "post" | "library" | "video" | "tiktok" | "assets" | "settings";
+type Screen = "auto" | "post" | "library" | "projects" | "video" | "tiktok" | "assets" | "trash" | "settings";
 
 /** "#/post/12" → {screen: "post", arg: "12"}; "#/video?project=video_002" → {screen: "video", query: {project}} */
 type Route = { screen: Screen; arg: string; query: URLSearchParams };
 
-const SCREENS: Screen[] = ["auto", "post", "library", "video", "tiktok", "assets", "settings"];
+const SCREENS: Screen[] = ["auto", "post", "library", "projects", "video", "tiktok", "assets", "trash", "settings"];
 
 const NAV: { screen: Screen; label: string }[] = [
   { screen: "auto", label: "Tự động cào" },
   { screen: "library", label: "Kho bài" },
+  { screen: "projects", label: "Project" },
   { screen: "video", label: "Cấu hình video" },
   { screen: "tiktok", label: "Tải TikTok" },
   { screen: "assets", label: "Tài nguyên" },
+  { screen: "trash", label: "Thùng rác" },
   { screen: "settings", label: "Cài đặt" },
 ];
 
@@ -57,7 +61,8 @@ export const App: React.FC = () => {
   const postId = Number(route.arg);
 
   return (
-    <div className="app">
+    // Cấu hình video: kiểu phần mềm dựng video, khít một màn hình (xem phong-van/2026-12-07-layout-man-hinh-lon.md)
+    <div className={`app ${route.screen === "video" ? "app-editor" : ""}`}>
       <header className="topbar">
         <div className="brand">Threads Video</div>
         <nav aria-label="Chính" className="nav">
@@ -74,7 +79,7 @@ export const App: React.FC = () => {
         )}
       </header>
 
-      <main className="page">
+      <main className={`page page-${route.screen}`}>
         {route.screen === "auto" && <Scrape />}
         {route.screen === "post" &&
           (Number.isInteger(postId) && postId > 0 ? (
@@ -83,11 +88,13 @@ export const App: React.FC = () => {
             <p className="empty">Chọn một bài trong <a href="#/library">Kho bài</a>.</p>
           ))}
         {route.screen === "library" && <Library go={go} />}
+        {route.screen === "projects" && <Projects key={route.query.get("p") ?? ""} go={go} initialProject={route.query.get("p") ?? ""} />}
         {route.screen === "video" && (
           <Video key={route.query.get("project") ?? ""} go={go} initialProject={route.query.get("project") ?? ""} />
         )}
         {route.screen === "tiktok" && <TikTok />}
         {route.screen === "assets" && <Assets />}
+        {route.screen === "trash" && <Trash go={go} />}
         {route.screen === "settings" && <Settings />}
       </main>
     </div>

@@ -9,7 +9,7 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from pipeline.paths import TEMPLATE_PATH
-from pipeline.timeline import MusicRef, SpeechText, Style
+from pipeline.timeline import Bumper, MusicRef, SpeechText, Style, Timeline
 
 
 class VideoTemplate(BaseModel):
@@ -30,3 +30,19 @@ def load_template() -> VideoTemplate | None:
 def save_template(t: VideoTemplate) -> None:
     TEMPLATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     TEMPLATE_PATH.write_text(t.model_dump_json(indent=2), encoding="utf-8")
+
+
+def apply_template(timeline: Timeline, log=print) -> bool:
+    """Project mới: lấy bg/music/style/intro/outro từ data/video_template.json (nếu có). Trả True nếu đã áp."""
+    tpl = load_template()
+    if tpl is None:
+        return False
+    log("Áp mẫu cấu hình mặc định (data/video_template.json).")
+    if tpl.bg:
+        timeline.bg = tpl.bg
+    timeline.music = tpl.music
+    timeline.style = tpl.style
+    for name in ("intro", "outro"):
+        b = getattr(tpl, name)
+        setattr(timeline, name, Bumper(text=b.text, voice=b.voice, display=b.display) if b else None)
+    return True

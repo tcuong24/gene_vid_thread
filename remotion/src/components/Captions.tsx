@@ -1,10 +1,11 @@
 import React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
-import { loadFont } from "@remotion/google-fonts/BeVietnamPro";
+import { loadFont } from "@remotion/google-fonts/Montserrat";
 import type { Style, Word } from "../types";
 
+// Caption: Montserrat Black chữ HOA (chốt 2026-12-09)
 const { fontFamily } = loadFont("normal", {
-  weights: ["700", "800"],
+  weights: ["900"],
   subsets: ["latin", "vietnamese"],
 });
 
@@ -26,6 +27,8 @@ const OUTLINE =
 const LINE_SIZE = 8;
 
 const POS_STYLE: Record<Style["caption_pos"], React.CSSProperties> = {
+  // Phụ đề nhỏ phía trên thẻ (thẻ bắt đầu ở y≈300)
+  top: { justifyContent: "flex-start", paddingTop: 120 },
   bottom: { justifyContent: "flex-end", paddingBottom: 160 },
   middle: { justifyContent: "center" },
   // Dưới vùng card (card comment canh giữa hơi lệch lên, card post bắt đầu ở y=220)
@@ -44,6 +47,7 @@ export const Captions: React.FC<Props> = ({
   const t = relative ? frame / fps : frame / fps - segmentStartSec;
 
   if (!words.length) return null;
+  const small = pos === "top";
 
   const activeIndex = words.findIndex((w) => t >= w.start && t < w.end);
   // Nếu đã qua hết, highlight từ cuối
@@ -82,8 +86,10 @@ export const Captions: React.FC<Props> = ({
           gap: "10px 14px",
           maxWidth: 980,
           fontFamily,
-          fontWeight: 800,
-          fontSize: mode === "line" ? 46 : 52,
+          fontWeight: 900,
+          textTransform: "uppercase",
+          // chữ HOA Montserrat rộng hơn Be Vietnam Pro nên nhỏ lại một chút để giữ số dòng
+          fontSize: small ? 36 : mode === "line" ? 42 : 48,
           lineHeight: 1.25,
           textAlign: "center",
         }}

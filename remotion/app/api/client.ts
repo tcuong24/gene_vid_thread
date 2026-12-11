@@ -77,13 +77,18 @@ export function streamLog(
   };
 }
 
-/** Đọc file JSON tĩnh trong public/ (timeline.json, input.json); không có → null */
-export async function getJson<T>(path: string): Promise<T | null> {
-  try {
-    const res = await fetch(path, { cache: "no-store" });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
+/** Đọc file JSON tĩnh trong public/ (timeline.json, input.json); không có → null.
+ *  waitMs: file vừa được tạo thì Vite nhận ra trễ một chút (trong lúc đó trả index.html) → thử lại tới hết waitMs. */
+export async function getJson<T>(path: string, waitMs = 0): Promise<T | null> {
+  const until = Date.now() + waitMs;
+  for (;;) {
+    try {
+      const res = await fetch(path, { cache: "no-store" });
+      if (res.ok) return (await res.json()) as T;
+    } catch {
+      // không phải JSON (index.html) / lỗi mạng → coi như chưa có
+    }
+    if (Date.now() >= until) return null;
+    await new Promise((r) => setTimeout(r, 150));
   }
 }

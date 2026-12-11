@@ -150,9 +150,22 @@ async def _download_one(context: Any, run: Run, i: int, dest_dir: Path, *, audio
         if audio_dir is not None:  # tách tiếng: lỗi ở đây không làm hỏng video đã tải
             out = audio_dir / f"{vid}.mp3"
             try:
-                await asyncio.to_thread(fetch.extract_audio, dest, out)
+                # Ưu tiên nhạc gốc đầy đủ (video có thể bị cắt ngắn hơn bản nhạc); không được thì tách từ video
+                got_music = False
+                if item:
+                    urls = fetch.music_urls(item)
+                    if urls:
+                        got_music = await _try_streams(urls, out, ua=ua, cookies=cookies, run=run, i=i, log=log)
+                        # _try_streams cập nhật percent của video → trả về 100 vì video đã xong
+                        run.update(i, percent=100)
+                        if not got_music:
+                            log(f"Link {i + 1}/{len(run.rows)}: không tải được nhạc gốc → tách từ video")
+                if got_music:
+                    log(f"Link {i + 1}/{len(run.rows)}: đã lưu nhạc gốc {rel(out)}")
+                else:
+                    await asyncio.to_thread(fetch.extract_audio, dest, out)
+                    log(f"Link {i + 1}/{len(run.rows)}: đã tách âm thanh {rel(out)}")
                 run.update(i, audio=rel(out), audio_error="")
-                log(f"Link {i + 1}/{len(run.rows)}: đã tách âm thanh {rel(out)}")
             except fetch.AudioError as exc:
                 run.update(i, audio="", audio_error=str(exc))
                 log(f"Link {i + 1}/{len(run.rows)}: không tách được âm thanh — {exc}")

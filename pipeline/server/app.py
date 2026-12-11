@@ -3,7 +3,23 @@
 Chạy: `python -m pipeline.server [--port 8765]` (bind 127.0.0.1). Vite proxy `/api` sang đây.
 
 Endpoint:
-  GET  /api/projects                    danh sách project + file đã render + job đang chạy
+  GET  /api/projects                    danh sách project + file đã render + job đang chạy + bài nguồn, thời lượng,
+                                        số đoạn/media, silent/pending, broken/failed/render_outdated, last_run
+  POST /api/projects                    {name}: tạo project trống (chỉ ảnh chat) → 201 (409 trùng, 400 tên sai)
+  GET  /api/projects/<p>                một project + 20 lượt build/render gần nhất (runs)
+  GET  /api/projects/<p>/chats          chats.json (ảnh chat + bong bóng OCR) + ocr_ready
+  POST /api/projects/<p>/chats?ext=png|jpg|jpeg|webp&after=start|end|seg_NN|chat<k>   body = bytes ảnh (≤ 20 MB) → job `ocr`
+                                        (pipeline.ocr run) rồi sync-public; chưa dựng venv OCR → 409; không phải ảnh → 400
+  PUT  /api/projects/<p>/chats/<id>     {after?, voice_left?, voice_right?, bubbles?: [{n, side?, skip?, merge_up?}]}
+                                        → dựng lại đoạn chat trong timeline (không build) → {chats, timeline, stale, warnings}
+  POST /api/projects/<p>/chats/<id>/ocr    job `ocr` OCR lại (giữ id tin);  POST .../image?ext= đổi ảnh cùng id rồi OCR lại
+  DELETE /api/projects/<p>/chats/<id>   ảnh vào data/trash/chats (không xoá hẳn), bỏ đoạn chat của nó
+  POST /api/projects/<p>/rename         {name}: đổi tên thư mục + đường dẫn trong timeline.json + DB (409 trùng/đang bận)
+  POST /api/projects/<p>/duplicate      {name}: chép project (bỏ render/, debug) thành project mới cùng bài
+  DELETE /api/projects/<p>              chuyển vào data/trash_projects (không xoá hẳn); DB đổi tên <p>~<thời gian>, bỏ gắn bài
+  GET  /api/project-trash               {items}: project trong thùng rác;  POST .../restore {id} khôi phục
+  POST /api/projects/<p>/open           {sub?: "render"}: mở thư mục bằng trình quản lý file
+  GET  /api/projects/<p>/renders/<f>    phát mp4 trong render/ (hỗ trợ Range → 206)
   GET  /api/assets                      {bg, music, meme, sfx}: path relative từ public/
   PUT  /api/projects/<p>/timeline       đổi bg / music / gap / style / media (meme, sfx) / overrides (lời, giọng)
                                         / intro / outro → {timeline, stale}; không đụng audio/duration/words
@@ -11,6 +27,7 @@ Endpoint:
   POST /api/projects/<p>/build          chạy pipeline/build.py rồi sync-public
   POST /api/projects/<p>/render         {preview?, anonymize?}: sync-public rồi remotion render (ghi bảng runs)
   GET/PUT /api/template                 mẫu cấu hình cho video mới (data/video_template.json; null nếu chưa có)
+  GET  /api/voice-preview?voice=<giọng> mp3 câu demo ngắn của giọng (tạo lần đầu, sau đó lấy cache)
   GET  /api/jobs/<id>                   trạng thái job
   GET  /api/jobs/<id>/log               SSE: từng dòng log, cuối cùng là event `done`
   POST /api/jobs/<id>/cancel            dừng tiến trình con (cả cây)
@@ -39,6 +56,9 @@ Endpoint:
   GET  /api/posts?q=&status=&min_likes=&period=&sort=&category=&page=&page_size=&hidden=1
   GET  /api/posts/<id>                  bài + comment (+ quyết định lọc nếu đã có project) + lịch sử cào
   PUT  /api/posts/<id>                  {category?: slug|"none"|null, hidden?: bool}
+  PUT  /api/posts/<id>/parts/<idx>      {excluded: bool} loại / lấy lại một phần tự nối của chuỗi bài (build sau áp dụng)
+  GET  /api/media/<shortcode>/<file>    ảnh bài đã tải (data/media/)
+  PUT  /api/posts/<id>/picks            {picks:[{id, pick:"include"|"exclude"|null, rank?}], fill?: bool} chọn comment tay
   POST /api/posts/<id>/video            {project, gap?, …}: build.py --post <id> → job build (log SSE)
   POST /api/posts/manual                nhập tay {author, text, likes, url?, comments:[{author,text,likes}]}
   GET  /api/categories;  POST {slug, name, description?}
@@ -50,12 +70,14 @@ Python không dựng hình — render là gọi CLI Remotion như người dùng
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import sys
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -63,7 +85,8 @@ from pipeline.db import jobs as db_jobs
 from pipeline.db import posts as db_posts
 from pipeline.server.common import ApiError, _db_call, _int_id, _q_int
 from pipeline.server.jobs import Job, cancel_job, get_job, running_jobs
-from pipeline.server.routes import accounts, assetlib, posts, projects, scrape_jobs, tiktok
+from pipeline.voice import preview_voice
+from pipeline.server.routes import accounts, assetlib, chats, posts, projectmgr, projects, scrape_jobs, tiktok
 
 DEFAULT_PORT = 8765
 
@@ -100,6 +123,29 @@ def _log(r: Req) -> Any:
     return STREAMED
 
 
+def _voice_preview(r: Req) -> Any:
+    voice = (r.qs.get("voice") or [""])[0]
+    if not projects.VOICE_RE.match(voice):
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"voice không hợp lệ: {voice!r}")
+    try:
+        path = asyncio.run(preview_voice(voice))
+    except Exception as exc:  # giọng không có / TTS lỗi → báo rõ cho app
+        raise ApiError(HTTPStatus.BAD_GATEWAY, f"Không tạo được giọng demo: {exc}") from exc
+    r.handler._send_file(path, "audio/mpeg")
+    return STREAMED
+
+
+def _media(r: Req) -> Any:
+    path, ctype = posts.media_file(r.args[0], r.args[1])
+    r.handler._send_file(path, ctype)
+    return STREAMED
+
+
+def _render_file(r: Req) -> Any:
+    projectmgr.send_render(r.handler, r.args[0], r.args[1])
+    return STREAMED
+
+
 def _cancel(r: Req) -> Any:
     job = _job_or_404(r.args[0])
     cancel_job(job)
@@ -110,12 +156,29 @@ def _cancel(r: Req) -> Any:
 SEG = r"([^/]+)"
 ROUTES: list[tuple[str, str, int, Callable[[Req], Any]]] = [
     ("GET", r"projects", 200, lambda r: projects.list_projects()),
+    ("POST", r"projects", 201, lambda r: chats.create_project(r.body())),
+    ("GET", rf"projects/{SEG}/chats", 200, lambda r: chats.get_chats(r.args[0])),
+    ("POST", rf"projects/{SEG}/chats", 202, lambda r: chats.upload_chat(r.handler, r.args[0], r.qs)),
+    ("PUT", rf"projects/{SEG}/chats/{SEG}", 200, lambda r: chats.put_chat(r.args[0], r.args[1], r.body())),
+    ("DELETE", rf"projects/{SEG}/chats/{SEG}", 200, lambda r: chats.delete_chat(r.args[0], r.args[1])),
+    ("POST", rf"projects/{SEG}/chats/{SEG}/ocr", 202, lambda r: chats.redo_chat(r.args[0], r.args[1])),
+    ("POST", rf"projects/{SEG}/chats/{SEG}/image", 202,
+     lambda r: chats.replace_image(r.handler, r.args[0], r.args[1], r.qs)),
+    ("GET", rf"projects/{SEG}", 200, lambda r: projectmgr.get_detail(r.args[0])),
+    ("DELETE", rf"projects/{SEG}", 200, lambda r: projectmgr.delete(r.args[0])),
+    ("POST", rf"projects/{SEG}/rename", 200, lambda r: projectmgr.rename(r.args[0], r.body())),
+    ("POST", rf"projects/{SEG}/duplicate", 201, lambda r: projectmgr.duplicate(r.args[0], r.body())),
+    ("POST", rf"projects/{SEG}/open", 200, lambda r: projectmgr.open_folder(r.args[0], r.body())),
+    ("GET", rf"projects/{SEG}/renders/{SEG}", 200, _render_file),
+    ("GET", r"project-trash", 200, lambda r: projectmgr.list_trash()),
+    ("POST", r"project-trash/restore", 200, lambda r: projectmgr.restore(r.body())),
     ("GET", r"assets", 200, lambda r: projects.list_assets()),
     ("PUT", rf"projects/{SEG}/timeline", 200,
      lambda r: projects.save_timeline_settings(projects._check_project(r.args[0]), r.body())),
     ("POST", rf"projects/{SEG}/tts", 202,
      lambda r: projects.start_tts(projects._check_project(r.args[0]), r.body()).info()),
     ("GET", r"template", 200, lambda r: projects.get_template()),
+    ("GET", r"voice-preview", 200, _voice_preview),
     ("PUT", r"template", 200, lambda r: projects.put_template(r.body())),
     ("POST", rf"projects/{SEG}/build", 202,
      lambda r: projects.start_build(projects._check_project(r.args[0]), r.body()).info()),
@@ -163,7 +226,11 @@ ROUTES: list[tuple[str, str, int, Callable[[Req], Any]]] = [
     ("GET", rf"posts/{SEG}", 200, lambda r: posts.get_post(_int_id(r.args[0], "id bài"))),
     ("POST", rf"posts/{SEG}/video", 202,
      lambda r: posts.start_post_video(_int_id(r.args[0], "id bài"), r.body())),
+    ("PUT", rf"posts/{SEG}/picks", 200, lambda r: posts.set_picks(_int_id(r.args[0], "id bài"), r.body())),
     ("PUT", rf"posts/{SEG}", 200, lambda r: posts.update_post(_int_id(r.args[0], "id bài"), r.body())),
+    ("PUT", rf"posts/{SEG}/parts/{SEG}", 200,
+     lambda r: posts.set_part_excluded(_int_id(r.args[0], "id bài"), _int_id(r.args[1], "số phần"), r.body())),
+    ("GET", rf"media/{SEG}/{SEG}", 200, _media),
     ("GET", r"categories", 200, lambda r: _db_call(db_posts.list_categories)),
     ("POST", r"categories", 201, lambda r: posts.create_category(r.body())),
 ]
@@ -183,6 +250,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_file(self, path: Path, content_type: str) -> None:
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "max-age=86400")
         self.end_headers()
         self.wfile.write(data)
 

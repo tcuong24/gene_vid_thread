@@ -1,9 +1,38 @@
 // Project / asset / timeline / build / render. timeline.json + input.json đọc thẳng từ public/ (đã sync-public).
 import type { MemeRef, MusicRef, SfxRef, Style, Timeline } from "../../src/types";
 import { api, getJson } from "./client";
-import type { AssetLists, JobInfo, ProjectInfo, ThreadInput } from "./types";
+import type { AssetLists, JobInfo, ProjectDetail, ProjectInfo, ProjectTrashItem, ThreadInput } from "./types";
 
 export const listProjects = (): Promise<ProjectInfo[]> => api<ProjectInfo[]>("/projects");
+
+// --- Màn Project: quản lý thư mục projects/<tên> ---
+
+const pp = (project: string) => `/projects/${encodeURIComponent(project)}`;
+
+export const getProject = (project: string): Promise<ProjectDetail> => api<ProjectDetail>(pp(project));
+
+export const renameProject = (project: string, name: string): Promise<ProjectInfo> =>
+  api<ProjectInfo>(`${pp(project)}/rename`, { method: "POST", body: { name } });
+
+export const duplicateProject = (project: string, name: string): Promise<ProjectInfo> =>
+  api<ProjectInfo>(`${pp(project)}/duplicate`, { method: "POST", body: { name } });
+
+/** Chuyển vào thùng rác (data/trash_projects) — khôi phục bằng restoreProject(id) */
+export const deleteProject = (project: string): Promise<ProjectTrashItem> =>
+  api<ProjectTrashItem>(pp(project), { method: "DELETE" });
+
+export const listProjectTrash = (): Promise<{ items: ProjectTrashItem[] }> =>
+  api<{ items: ProjectTrashItem[] }>("/project-trash");
+
+export const restoreProject = (id: string): Promise<ProjectInfo> =>
+  api<ProjectInfo>("/project-trash/restore", { method: "POST", body: { id } });
+
+export const openProjectFolder = (project: string, sub?: "render"): Promise<{ ok: boolean }> =>
+  api<{ ok: boolean }>(`${pp(project)}/open`, { method: "POST", body: sub ? { sub } : {} });
+
+/** URL phát mp4 đã render (server hỗ trợ Range để tua); `v` = mtime để khỏi dính cache bản cũ */
+export const renderUrl = (project: string, file: string, v?: number): string =>
+  `/api${pp(project)}/renders/${encodeURIComponent(file)}${v ? `?v=${v}` : ""}`;
 
 export const listAssets = (): Promise<AssetLists> => api<AssetLists>("/assets");
 
@@ -16,7 +45,7 @@ export type TimelineSettings = {
   music?: MusicRef | null;
   gap?: number;
   style?: Style | null;
-  media?: Record<string, { meme: MemeRef | null; sfx: SfxRef | null }>;
+  media?: Record<string, { memes: MemeRef[]; sfx: SfxRef | null }>;
   overrides?: Record<string, SpeechText | null>;
   intro?: SpeechText | null;
   outro?: SpeechText | null;
@@ -47,8 +76,8 @@ export const startBuild = (project: string, params: BuildParams): Promise<JobInf
 export const startRender = (project: string, opts: { preview?: boolean; anonymize?: boolean } = {}): Promise<JobInfo> =>
   api<JobInfo>(`/projects/${encodeURIComponent(project)}/render`, { method: "POST", body: opts });
 
-export const loadTimeline = (project: string): Promise<Timeline | null> =>
-  getJson<Timeline>(`/projects/${project}/timeline.json`);
+export const loadTimeline = (project: string, waitMs = 0): Promise<Timeline | null> =>
+  getJson<Timeline>(`/projects/${project}/timeline.json`, waitMs);
 
 export const loadInput = (project: string): Promise<ThreadInput | null> =>
   getJson<ThreadInput>(`/projects/${project}/input.json`);

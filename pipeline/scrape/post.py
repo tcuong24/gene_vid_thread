@@ -38,6 +38,7 @@ async def scrape_threads(
     state_path: Path | None,
     max_comments: int | None = 6,
     debug_path: Path | None = None,
+    dump_path: Path | None = None,
 ) -> dict[str, Any]:
     from playwright.async_api import async_playwright
 
@@ -107,6 +108,10 @@ async def scrape_threads(
         await browser.close()
 
     all_payloads = graphql_payloads + script_payloads
+    if dump_path is not None:
+        # Dò cấu trúc payload (vd. chuỗi phần / ảnh): ghi toàn bộ payload thô kể cả khi thành công
+        dump_path.parent.mkdir(parents=True, exist_ok=True)
+        dump_path.write_text(json.dumps(all_payloads, ensure_ascii=False, default=str), encoding="utf-8")
     debug_file = debug_path or DEBUG_DUMP_PATH
     debug_file.parent.mkdir(parents=True, exist_ok=True)
 

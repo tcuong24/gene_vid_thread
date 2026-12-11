@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PlayerRef } from "@remotion/player";
+import { deleteChat, getChats, putChat, redoChat, replaceChatImage, uploadChat, type ChatPut } from "../api/chats";
 import { cancelJob, streamLog } from "../api/client";
 import {
   listAssets,
@@ -11,14 +12,15 @@ import {
   startRender,
   startTts,
 } from "../api/projects";
-import type { AssetLists, JobInfo, ProjectInfo } from "../api/types";
+import type { AssetLists, ChatImage, JobInfo, ProjectInfo } from "../api/types";
 import { DEFAULT_STYLE, partStarts, timelineParts, totalDurationSeconds, type Bumper, type Segment, type Style, type Timeline } from "../../src/types";
 import { AudioTab } from "./video/AudioTab";
 import { diffSettings, fmt, isEmpty, staleParts } from "./video/draft";
 import { IntroTab } from "./video/IntroTab";
+import { MediaBin } from "./video/MediaBin";
 import { LookTab } from "./video/LookTab";
 import { PreviewPlayer } from "./video/PreviewPlayer";
-import { SegmentsTab } from "./video/SegmentsTab";
+import { SegmentsTab, type ChatActions } from "./video/SegmentsTab";
 import { TimelineTracks } from "./video/TimelineTracks";
 
 const MAX_LOG = 400;
@@ -37,6 +39,7 @@ const JOB_LABEL: Record<string, string> = {
   tts: "Tạo giọng",
   render: "Render mp4",
   render_preview: "Render thử 10s",
+  ocr: "Đọc ảnh chat",
 };
 
 /** Intro/outro nháp gõ lại đúng như bản đã lưu → lấy lại bản đã lưu (còn audio) */
@@ -53,6 +56,7 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
   const [tab, setTab] = useState<Tab>("seg");
   // saved = timeline.json đang có trên đĩa; draft = bản đang sửa (Player phát bản này)
   const [saved, setSaved] = useState<Timeline | null>(null);
+  const [chats, setChats] = useState<ChatImage[]>([]);
   const [draft, setDraft] = useState<Timeline | null>(null);
   const [anon, setAnon] = useState(false);
   const [saveDefault, setSaveDefault] = useState(false);
@@ -61,13 +65,17 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
   const [saving, setSaving] = useState(false);
   const [jobId, setJobId] = useState<number | null>(null);
   const [progress, setProgress] = useState(0);
+  const [binOpen, setBinOpen] = useState(false); // ngăn Kho khi màn hẹp (≤1400px)
+  const [logOpen, setLogOpen] = useState(false); // ngăn log trượt lên trên timeline
   const stopStream = useRef<(() => void) | null>(null);
   const logRef = useRef<HTMLOListElement>(null);
   const playerRef = useRef<PlayerRef>(null);
+  const rendersMenu = useRef<HTMLDetailsElement>(null);
 
   const info = projects.find((p) => p.name === project);
   const total = draft ? totalDurationSeconds(draft) : 0;
   const stale = useMemo(() => (draft ? staleParts(draft) : []), [draft]);
+  const silent = draft?.segments.some((s) => !s.audio) ?? false; // khung mới dựng: chưa tạo giọng → chưa render được
   const changes = useMemo(() => (saved && draft ? diffSettings(saved, draft) : {}), [saved, draft]);
   const dirty = !isEmpty(changes);
   const locked = !!busy || saving;
@@ -87,17 +95,27 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
     }
   }, [append]);
 
-  const reloadTimeline = useCallback(async (name: string) => {
-    const t = await loadTimeline(name);
+  const reloadChats = useCallback(async (name: string) => {
+    try {
+      setChats((await getChats(name)).chats);
+    } catch {
+      setChats([]);
+    }
+  }, []);
+
+  const reloadTimeline = useCallback(async (name: string, waitMs = 0) => {
+    const t = await loadTimeline(name, waitMs);
     setSaved(t);
     setDraft(t);
+    void reloadChats(name);
     if (!t) append(`${name}: chưa có timeline.json — bấm Build.`);
-  }, [append]);
+  }, [append, reloadChats]);
 
   const follow = useCallback((job: JobInfo) => {
     stopStream.current?.();
     setBusy(job.kind);
     setJobId(job.id);
+    setLogOpen(true);
     setProgress(0);
     stopStream.current = streamLog(
       job.id,
@@ -115,7 +133,7 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
         append(`${JOB_LABEL[job.kind] ?? job.kind}: ${status}.`);
         void refreshProjects();
         // tts lỗi giữa chừng vẫn có thể đã lưu một phần → luôn đọc lại
-        if ((job.kind === "build" && status === "ok") || job.kind === "tts") void reloadTimeline(job.project);
+        if ((job.kind === "build" && status === "ok") || job.kind === "tts" || job.kind === "ocr") void reloadTimeline(job.project, 2000);
       },
     );
   }, [append, refreshProjects, reloadTimeline]);
@@ -147,9 +165,32 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project]);
 
+  // Thả file ảnh lệch khỏi vùng thả: chặn trình duyệt mở ảnh (sẽ rời trang, mất bản nháp chưa lưu)
+  useEffect(() => {
+    const stop = (e: DragEvent) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files")) e.preventDefault();
+    };
+    window.addEventListener("dragover", stop);
+    window.addEventListener("drop", stop);
+    return () => {
+      window.removeEventListener("dragover", stop);
+      window.removeEventListener("drop", stop);
+    };
+  }, []);
+
+  // Menu "Bản đã render": bấm ra ngoài thì đóng
+  useEffect(() => {
+    const close = (e: MouseEvent) => {
+      const menu = rendersMenu.current;
+      if (menu?.open && !menu.contains(e.target as Node)) menu.open = false;
+    };
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, []);
+
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
-  }, [log]);
+  }, [log, logOpen]);
 
   // --- Sửa bản nháp ---
 
@@ -178,8 +219,13 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
     try {
       if (dirty) {
         const res = await saveTimeline(project, changes);
-        setSaved(res.timeline);
-        setDraft(res.timeline);
+        let tl = res.timeline;
+        // "Giữ thanh tên" đổi → dựng lại đoạn chat để tính lại chỗ cắt đầu ảnh (crop_top)
+        if (changes.style !== undefined && (draft.style?.chat_head ?? true) !== (saved.style?.chat_head ?? true)) {
+          for (const c of chats) tl = (await putChat(project, c.id, {})).timeline;
+        }
+        setSaved(tl);
+        setDraft(tl);
         append(`Đã lưu: ${Object.keys(changes).join(", ")}.${res.stale.length ? ` Cần tạo giọng: ${res.stale.join(", ")}.` : ""}`);
       }
       if (saveDefault) {
@@ -217,6 +263,57 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
       append(`Lỗi tạo giọng: ${(e as Error).message}`);
     }
   };
+
+  // --- Ảnh chat: lưu bản nháp trước (server dựng lại timeline), rồi gọi API ---
+
+  const chatJob = async (what: string, run: () => Promise<JobInfo>) => {
+    if (!project) return;
+    if (dirty && !(await save())) return;
+    try {
+      const job = await run();
+      append(`${what}: job ${job.id} bắt đầu.`);
+      follow(job);
+    } catch (e) {
+      append(`Lỗi ${what.toLowerCase()}: ${(e as Error).message}`);
+    }
+  };
+
+  const chatActions: ChatActions = {
+    upload: (file, after) => void chatJob(`Đọc ảnh chat ${file.name}`, () => uploadChat(project, file, after)),
+    redo: (id) => void chatJob(`OCR lại ${id}`, () => redoChat(project, id)),
+    replace: (id, file) => void chatJob(`Đổi ảnh ${id}`, () => replaceChatImage(project, id, file)),
+    put: (id: string, body: ChatPut) => void (async () => {
+      if (!project || (dirty && !(await save()))) return;
+      setSaving(true);
+      try {
+        const res = await putChat(project, id, body);
+        setChats(res.chats.chats);
+        setSaved(res.timeline);
+        setDraft(res.timeline);
+        res.warnings.forEach(append);
+        if (res.stale.length) append(`Cần tạo giọng: ${res.stale.length} phần.`);
+      } catch (e) {
+        append(`Lỗi sửa ảnh chat: ${(e as Error).message}`);
+      } finally {
+        setSaving(false);
+      }
+    })(),
+    remove: (id) => void (async () => {
+      if (!project || (dirty && !(await save()))) return;
+      setSaving(true);
+      try {
+        const res = await deleteChat(project, id);
+        append(`Đã chuyển ảnh ${id} vào thùng rác (${res.trashed}).`);
+        await reloadTimeline(project);
+        void refreshProjects();
+      } catch (e) {
+        append(`Lỗi xoá ảnh chat: ${(e as Error).message}`);
+      } finally {
+        setSaving(false);
+      }
+    })(),
+  };
+  const chatOnly = !!info && !info.has_input && !info.post_id;
 
   const listen = (partId: string) => {
     if (!draft) return;
@@ -268,7 +365,7 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
 
   return (
     <div className="screen video">
-      <div className="crumb sticky">
+      <div className="crumb">
         <button type="button" className="link" onClick={() => go("#/library")}>← Kho bài</button>
         <span aria-hidden="true">/</span>
         <label className="sr-only" htmlFor="proj">Project</label>
@@ -276,79 +373,100 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
           {projects.length === 0 && <option value="">(chưa có project)</option>}
           {projects.map((p) => (<option key={p.name} value={p.name}>{p.name}</option>))}
         </select>
-        <span className="muted">{postAuthor ? `@${postAuthor}` : "@—"} · {draft?.segments.filter((s) => s.kind === "comment").length ?? 0} comment · ~{fmt(total)}</span>
+        <span className="muted">
+          {postAuthor ? `@${postAuthor}` : chatOnly ? "chỉ ảnh chat" : "@—"} · {draft?.segments.filter((s) => s.kind === "comment").length ?? 0} comment
+          {chats.length > 0 ? ` · ${chats.length} ảnh chat` : ""} · ~{fmt(total)}
+        </span>
         <div className="grow" />
         {dirty && <span className="status"><span className="dot" style={{ background: "#d97706" }} />Có thay đổi chưa lưu</span>}
         {stale.length > 0 && (
-          <button type="button" className="pill outline" disabled={locked} title={stale.join(", ")} onClick={() => runTts()}>
+          <button type="button" className={silent ? "primary" : "pill outline"} disabled={locked} title={stale.join(", ")} onClick={() => runTts()}>
             Tạo giọng ({stale.length} phần)
           </button>
         )}
         <button type="button" className="pill" disabled={locked || !info?.has_timeline || (!dirty && !saveDefault)} onClick={() => void save()}>Lưu timeline</button>
-        <button type="button" className="pill outline" disabled={locked || !project} onClick={() => doAction("build")}>Build (tạo giọng)</button>
-        <button type="button" className="primary" disabled={locked || !info?.has_timeline} onClick={() => doAction("render")}>Render mp4</button>
+        <button type="button" className="pill outline" disabled={locked || !project || chatOnly} onClick={() => doAction("build")}
+          title={chatOnly ? "Project chỉ có ảnh chat — dùng “Tạo giọng”" : undefined}>Build (tạo giọng)</button>
+        <button type="button" className={silent ? "pill outline" : "primary"} disabled={locked || !info?.has_timeline || silent} onClick={() => doAction("render")}
+          title={silent ? "Còn đoạn chưa tạo giọng" : undefined}>Render mp4</button>
+        <details className="menu" ref={rendersMenu}>
+          <summary className="pill">Bản đã render ({info?.renders?.length ?? 0})</summary>
+          <div className="menu-pop card">
+            <ul className="renders">
+              {(info?.renders ?? []).length === 0 && <li className="muted">Chưa có</li>}
+              {(info?.renders ?? []).map((r) => (
+                <li key={r.file} title={r.path}>
+                  <span className="grow">{r.file} · {(r.size / 1048576).toFixed(1)} MB</span>
+                  <span className="muted small">{new Date(r.mtime * 1000).toLocaleString()}</span>
+                </li>
+              ))}
+            </ul>
+            <button type="button" className="pill" disabled={locked || !info?.has_timeline || silent} onClick={() => doAction("render_preview")}>Render thử 10 giây</button>
+          </div>
+        </details>
+        <button type="button" className={`pill ${busy ? "outline" : ""}`} aria-expanded={logOpen} onClick={() => setLogOpen((o) => !o)}>
+          {busy ? `${JOB_LABEL[busy] ?? busy}${busy.startsWith("render") ? ` ${Math.round(progress)}%` : "…"}` : "Log"}
+        </button>
       </div>
 
-      <div className="split video-top">
-        <section className="card phone-wrap" aria-label="Xem trước">
+      <section className={`card bin ${binOpen ? "open" : ""}`} aria-labelledby="bin">
+        <MediaBin assets={assets} busy={locked || !info?.has_timeline} onClose={() => setBinOpen(false)} onChatFile={(f) => chatActions.upload(f, "end")} />
+      </section>
+
+      <section className="card phone-wrap" aria-label="Xem trước">
+        <button type="button" className="pill sm bin-toggle" aria-expanded={binOpen} onClick={() => setBinOpen((o) => !o)}>Kho meme &amp; SFX</button>
+        <div className="player-stage">
           <PreviewPlayer ref={playerRef} project={project} timeline={draft} anonymize={anon} />
-          <div className="player-meta muted small">
-            <span>1080×1920 · 30fps · {fmt(total)}</span>
-            {dirty && <span>· đang xem bản chưa lưu</span>}
-          </div>
-        </section>
+        </div>
+        <div className="player-meta muted small">
+          <span>1080×1920 · 30fps · {fmt(total)}</span>
+          {dirty && <span>· đang xem bản chưa lưu</span>}
+        </div>
+      </section>
 
-        <section className="card grow-card" aria-label="Tuỳ chỉnh">
-          <div className="tabs" role="tablist" aria-label="Nhóm tuỳ chỉnh">
-            {TABS.map((t) => (
-              <button key={t.value} type="button" role="tab" aria-selected={tab === t.value} className={`chip ${tab === t.value ? "on" : ""}`} onClick={() => setTab(t.value)}>
-                {t.label}
-              </button>
-            ))}
-          </div>
-
+      <section className="card config" aria-label="Tuỳ chỉnh">
+        <div className="tabs" role="tablist" aria-label="Nhóm tuỳ chỉnh">
+          {TABS.map((t) => (
+            <button key={t.value} type="button" role="tab" aria-selected={tab === t.value} className={`chip ${tab === t.value ? "on" : ""}`} onClick={() => setTab(t.value)}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <div className="config-body">
           {!draft && <p className="pad muted">Chưa có timeline — bấm Build để tạo giọng.</p>}
           {draft && tab === "seg" && (
-            <SegmentsTab draft={draft} stale={stale} busy={locked} onSegment={onSegment} onListen={listen} onRegenerate={(id) => void runTts(id)} />
+            <SegmentsTab draft={draft} chats={chats} stale={stale} busy={locked} onSegment={onSegment} onListen={listen}
+              onRegenerate={(id) => void runTts(id)} onError={append} chat={chatActions} />
           )}
           {draft && tab === "look" && <LookTab look={look} onLook={onLook} anonymize={anon} onAnonymize={setAnon} />}
           {draft && tab === "audio" && <AudioTab draft={draft} assets={assets} onChange={onChange} />}
           {draft && tab === "intro" && (
-            <IntroTab draft={draft} stale={stale} busy={locked} onChange={onChange} onListen={listen} saveDefault={saveDefault} onSaveDefault={setSaveDefault} />
+            <IntroTab draft={draft} stale={stale} busy={locked} onChange={onChange} onListen={listen} saveDefault={saveDefault} onSaveDefault={setSaveDefault} onError={append} />
           )}
-        </section>
+        </div>
+      </section>
 
-        <section className="card side-build" aria-labelledby="rd">
-          <h2 id="rd" className="card-title">Build &amp; render</h2>
-          <div className="col">
-            <div className="row-inline">
-              <span>{busy ? JOB_LABEL[busy] ?? busy : "Render mp4"}</span>
-              <span className="grow" />
-              <span className="muted tabular">{busy ? (busy.startsWith("render") ? `${Math.round(progress)}%` : "đang chạy") : "—"}</span>
+      <div className="tl-slot">
+        {draft ? <TimelineTracks draft={draft} busy={locked} onSegment={onSegment} log={append} /> : <section className="card timeline" />}
+
+        {logOpen && (
+          <section className="card job-dock" aria-labelledby="dock">
+            <div className="card-head">
+              <h2 id="dock">{busy ? JOB_LABEL[busy] ?? busy : "Log"}</h2>
+              <span className="muted tabular">{busy ? (busy.startsWith("render") ? `${Math.round(progress)}%` : "đang chạy") : ""}</span>
+              <div className="grow" />
+              <button type="button" className="danger-outline sm" disabled={jobId === null} onClick={cancel}>Huỷ job</button>
+              <button type="button" className="pill sm" onClick={() => setLogOpen(false)}>Thu gọn</button>
             </div>
-            <div className="progress" role="progressbar" aria-label="Tiến độ render" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100}>
+            <div className="progress" role="progressbar" aria-label="Tiến độ" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100}>
               <div style={{ width: `${progress}%` }} />
             </div>
-          </div>
-          <ol className="log" ref={logRef} style={{ maxHeight: 260, overflowY: "auto" }}>
-            {log.map((l, i) => (<li key={i} className={i === log.length - 1 ? "current" : ""}>{l}</li>))}
-          </ol>
-          <button type="button" className="danger-outline" disabled={jobId === null} onClick={cancel}>Huỷ</button>
-          <h3 className="sub-title">Bản đã render</h3>
-          <ul className="renders">
-            {(info?.renders ?? []).length === 0 && <li className="muted">Chưa có</li>}
-            {(info?.renders ?? []).map((r) => (
-              <li key={r.file} title={r.path}>
-                <span className="grow">{r.file} · {(r.size / 1048576).toFixed(1)} MB</span>
-                <span className="muted small">{new Date(r.mtime * 1000).toLocaleString()}</span>
-              </li>
-            ))}
-          </ul>
-          <button type="button" className="pill" disabled={locked || !info?.has_timeline} onClick={() => doAction("render_preview")}>Render thử 10 giây</button>
-        </section>
+            <ol className="log" ref={logRef}>
+              {log.map((l, i) => (<li key={i} className={i === log.length - 1 ? "current" : ""}>{l}</li>))}
+            </ol>
+          </section>
+        )}
       </div>
-
-      {draft && <TimelineTracks draft={draft} assets={assets} busy={locked} onSegment={onSegment} log={append} />}
     </div>
   );
 };

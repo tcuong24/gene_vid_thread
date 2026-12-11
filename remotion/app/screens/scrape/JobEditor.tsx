@@ -67,12 +67,17 @@ export const JobEditor: React.FC<{
           <Field label="Bài mới tối đa / lượt" id="f1">
             <input id="f1" type="number" min={1} max={200} value={draft.max_posts} onChange={(e) => onPatch({ max_posts: num(e.target.value) })} />
           </Field>
-          <Field label="Like bài tối thiểu" id="f2">
-            <input id="f2" type="number" min={0} value={draft.min_likes} onChange={(e) => onPatch({ min_likes: num(e.target.value) })} />
-          </Field>
-          <Field label="Comment tối thiểu" id="f3">
-            <input id="f3" type="number" min={0} value={draft.min_comments} onChange={(e) => onPatch({ min_comments: num(e.target.value) })} />
-          </Field>
+          {/* Dán link = lấy đúng bài đó, runner không xét like / comment */}
+          {draft.source !== "urls" && (
+            <>
+              <Field label="Like bài tối thiểu" id="f2">
+                <input id="f2" type="number" min={0} value={draft.min_likes} onChange={(e) => onPatch({ min_likes: num(e.target.value) })} />
+              </Field>
+              <Field label="Comment tối thiểu" id="f3">
+                <input id="f3" type="number" min={0} value={draft.min_comments} onChange={(e) => onPatch({ min_comments: num(e.target.value) })} />
+              </Field>
+            </>
+          )}
           <Field label="Danh mục gán sẵn" id="f4">
             <select id="f4" value={draft.category ?? ""} onChange={(e) => onPatch({ category: e.target.value || null })}>
               <option value="">Chưa gán (gán tay ở Kho bài)</option>

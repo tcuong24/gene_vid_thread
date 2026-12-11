@@ -19,14 +19,27 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from pipeline import db  # noqa: E402
+from pipeline.chat import apply_chats, chat_reserved_seconds, load_chats  # noqa: E402
+from pipeline.clean import clean_post_text  # noqa: E402
+from pipeline.thread import (  # noqa: E402
+    comment_budget_left,
+    copy_avatars,
+    copy_images,
+    existing_images,
+    fold_image_only,
+    silent_audio,
+    thread_reserved_seconds,
+)
 from pipeline.paths import STATE_PATH, TTS_CACHE_DIR, project_dir  # noqa: E402
 from pipeline.analyze import (  # noqa: E402
+    estimate_duration,
     AnalysisParams,
     CommentIn,
     analyze,
     render_summary_md,
     to_input_json,
 )
+from pipeline.scrape.media import save_scraped_media  # noqa: E402
 from pipeline.scrape import (  # noqa: E402
     extract_shortcode,
     load_manual_input,
@@ -34,9 +47,14 @@ from pipeline.scrape import (  # noqa: E402
     save_input,
     scrape_threads,
 )
-from pipeline.template import load_template  # noqa: E402
+from pipeline.template import apply_template, load_template  # noqa: E402
 from pipeline.timeline import (  # noqa: E402
+    DEFAULT_CHAT_GAP,
     Bumper,
+    PartInput,
+    PostInput,
+    parse_thread,
+    part_id,
     Timeline,
     build_timeline_from_tts,
     load_timeline,
@@ -50,6 +68,8 @@ from pipeline.tts import (  # noqa: E402
     DEFAULT_COMMENT_VOICE,
     DEFAULT_POST_VOICE,
     require_ffmpeg,
+    fallback_word_timings,
+    probe_duration,
     require_ffprobe,
     synthesize_many,
 )
@@ -88,6 +108,9 @@ def main(
     gap: float = typer.Option(
         None, "--gap", help="Giây nghỉ giữa đoạn (mặc định 0.4, hoặc gap trong mẫu khi project mới)"
     ),
+    draft: bool = typer.Option(
+        False, "--draft", help="Chỉ lọc comment + dựng khung timeline, CHƯA tạo giọng (chỉnh ở app rồi 'Tạo giọng')"
+    ),
 ) -> None:
     """Chạy toàn bộ pipeline tạo timeline.json + mp3 (ghi lịch sử vào data/threads.db)."""
     try:
@@ -99,6 +122,10 @@ def main(
 
     pdir = project_dir(project_name)
     pdir.mkdir(parents=True, exist_ok=True)
+    if draft and (pdir / "timeline.json").exists():
+        # Không bao giờ ghi khung nháp đè lên timeline đã có (sẽ mất audio / chỉnh sửa)
+        console.print(f"[yellow]{project_name} đã có timeline.json — giữ nguyên, mở trang cấu hình để sửa.[/yellow]")
+        return
     if gap is None:
         # Project mới + có mẫu → gap của mẫu; còn lại 0.4 như cũ
         tpl = None if (pdir / "timeline.json").exists() else load_template()
@@ -121,6 +148,7 @@ def main(
         **params.model_dump(),
         "post_voice": post_voice,
         "comment_voice": comment_voice,
+        "draft": draft,
     }
     run_id = db.start_run(conn, project_id=project_id, kind="build", args=run_args)
     t0 = time.monotonic()
@@ -136,6 +164,7 @@ def main(
             params=params,
             post_voice=post_voice,
             comment_voice=comment_voice,
+            draft=draft,
         )
     except BaseException as exc:
         # typer.Exit đã in lỗi rõ ràng trước đó
@@ -182,9 +211,7 @@ def _load_post_from_db(
     if row is None:
         console.print(f"[red]Không có bài {post_id} trong kho.[/red]")
         raise typer.Exit(code=1)
-    rows = conn.execute(
-        "SELECT id, author, text_raw, likes FROM comments WHERE post_id = ? ORDER BY likes DESC, id", (post_id,)
-    ).fetchall()
+    rows = db.comment_rows(conn, post_id)
     scrape = conn.execute(
         "SELECT id FROM scrape_runs WHERE post_id = ? AND status = 'ok' ORDER BY id DESC LIMIT 1", (post_id,)
     ).fetchone()
@@ -192,7 +219,7 @@ def _load_post_from_db(
     raw: dict[str, Any] = {
         "source_url": row["url"] or f"db://post/{post_id}",
         "post": {"author": row["author"], "text": row["text_raw"], "likes": row["likes"]},
-        "comments": [{"author": r["author"], "text": r["text_raw"], "likes": r["likes"]} for r in rows],
+        "comments": [{"author": r["author"], "text": r["text_raw"], "likes": r["likes"], "parent": r["parent"]} for r in rows],
         "_reply_count": row["reply_count"],
     }
     console.print(f"[green]Bài #{post_id} trong kho: @{row['author']}, {len(rows)} comment.[/green]")
@@ -282,6 +309,14 @@ def _scrape_into_db(
     comment_ids = db.upsert_comments(
         conn, post_id=post_id, scrape_id=scrape_id, comments=raw.get("comments", [])
     )
+    if status == "ok" and not manual:
+        # Phần tác giả tự nối + ảnh của bài (tải ngay lúc cào, link CDN hết hạn)
+        asyncio.run(
+            save_scraped_media(
+                conn, post_id=post_id, shortcode=meta.get("shortcode") or extract_shortcode(source_url),
+                data=raw, log=lambda m: console.print(m, markup=False),
+            )
+        )
     db.ensure_project(conn, project_name, post_id=post_id)
     db.finish_scrape(
         conn,
@@ -298,6 +333,29 @@ def _scrape_into_db(
     return raw, scrape_id, comment_ids
 
 
+def _thread_inputs(
+    conn: sqlite3.Connection, raw: dict[str, Any], *, project_name: str, db_post_id: int | None, from_file: bool,
+) -> tuple[list[Any], list[PartInput]]:
+    """Ảnh bài gốc + phần tự nối cho build. Từ input.json (--manual / fallback) thì lấy nguyên file;
+    còn lại đọc DB (bỏ phần người dùng loại) và copy ảnh vào projects/<p>/images/."""
+    warn = lambda m: console.print(f"[yellow]{m}[/yellow]", markup=True, highlight=False)  # noqa: E731
+    if from_file or db_post_id is None:
+        try:
+            post = PostInput.model_validate(raw["post"])
+            parts = parse_thread(raw.get("thread") or [])
+        except ValueError as exc:  # gồm ValidationError của pydantic
+            console.print(f"input.json sai: {exc}", style="red", markup=False)
+            raise typer.Exit(code=1) from exc
+        return list(post.images), [p.model_copy(update={"text": clean_post_text(p.text)}) for p in parts]
+    post_images = copy_images(project_name, db.list_media(conn, db_post_id, 1), warn=warn)
+    parts = [
+        PartInput(idx=p["idx"], text=clean_post_text(p["text"]), likes=p["likes"],
+                  images=copy_images(project_name, p["media"], warn=warn))
+        for p in db.list_parts(conn, db_post_id)
+    ]
+    return post_images, parts
+
+
 def _build(
     conn: sqlite3.Connection,
     *,
@@ -310,6 +368,7 @@ def _build(
     params: AnalysisParams,
     post_voice: str,
     comment_voice: str,
+    draft: bool = False,
 ) -> Timeline:
     pdir = project_dir(project_name)
     input_path = pdir / "input.json"
@@ -331,14 +390,55 @@ def _build(
             input_path=input_path,
         )
 
+    # raw từ cào thật có khoá "_scrape"; --manual / fallback đọc input.json thì không
+    from_file = post_id is None and "_scrape" not in raw
+
+    # 1b) Chuỗi bài: phần tự nối + ảnh (từ DB, hoặc từ input.json khi --manual / fallback)
+    post_images, parts = _thread_inputs(
+        conn, raw, project_name=project_name,
+        db_post_id=post_id if post_id is not None else db.find_post_for_project(conn, project_name),
+        from_file=from_file,
+    )
+    if parts or post_images:
+        console.print(f"[cyan]Chuỗi bài: {len(parts)} phần tự nối, {len(post_images) + sum(len(p.images) for p in parts)} ảnh.[/cyan]")
+
     # 2) Phân tích: lọc + lý do → DB; xuất input.json (chỉ selected) + summary.md
+    picks, fill = db.manual_picks(conn, comment_ids)
+    if picks:
+        n_inc = sum(1 for pk, _ in picks.values() if pk == "include")
+        n_exc = len(picks) - n_inc
+        console.print(f"[cyan]Chọn tay: {n_inc} chọn, {n_exc} loại{' (bộ lọc tự thêm phần còn lại)' if fill else ''}.[/cyan]")
+    # Ảnh chat trong project: trừ thời lượng ước tính của các tin chat khỏi ngân sách comment
+    chats = load_chats(project_name)
+    old_tl = load_timeline(timeline_path)
+    reserved = chat_reserved_seconds(
+        chats, chars_per_sec=params.chars_per_sec,
+        chat_gap=old_tl.chat_gap if old_tl is not None and old_tl.chat_gap is not None else DEFAULT_CHAT_GAP,
+    )
+    if reserved:
+        console.print(f"[cyan]Ảnh chat: dành ~{reserved:.0f}s, còn ~{params.target_duration_s - reserved:.0f}s cho comment.[/cyan]")
+    thread_s = thread_reserved_seconds(parts, chars_per_sec=params.chars_per_sec, gap=params.gap)
+    if thread_s:
+        reserved += thread_s
+        left = comment_budget_left(params.target_duration_s, reserved=reserved, post_text=raw["post"]["text"],
+                                   chars_per_sec=params.chars_per_sec)
+        console.print(f"[cyan]Chuỗi bài: dành ~{thread_s:.0f}s cho {len(parts)} phần, còn ~{max(left, 0):.0f}s cho comment.[/cyan]")
+        if left <= 0:
+            console.print("[yellow]Bài + chuỗi đã vượt thời lượng mục tiêu → không tự chọn thêm comment (comment chọn tay vẫn giữ).[/yellow]")
     result = analyze(
         raw["post"]["text"],
         [
-            CommentIn(author=c["author"], text=c["text"], likes=int(c.get("likes") or 0))
-            for c in raw.get("comments", [])
+            CommentIn(
+                author=c["author"], text=c["text"], likes=int(c.get("likes") or 0),
+                pick=picks.get(cid, (None, None))[0], order=picks.get(cid, (None, None))[1],
+                parent=c.get("parent"),
+            )
+            for c, cid in zip(raw.get("comments", []), comment_ids)
         ],
         params,
+        fill=fill,
+        reserved_s=reserved,
+        auto_replies=from_file,
     )
     source_url = raw.get("source_url") or url
     post_author = raw["post"]["author"]
@@ -362,12 +462,18 @@ def _build(
         ),
         encoding="utf-8",
     )
+    if parts:
+        with summary_path.open("a", encoding="utf-8") as f:
+            ids = ", ".join(part_id(p.idx) for p in parts)
+            f.write(f"\n- Chuỗi bài: {len(parts)} phần tự nối ({ids}), ~{thread_s:.0f}s — luôn giữ, không qua bộ lọc comment.\n")
     cleaned = to_input_json(
         result,
         source_url=source_url,
         post_author=post_author,
         post_likes=int(raw["post"].get("likes") or 0),
     )
+    cleaned["post"]["images"] = [i.model_dump() for i in post_images]
+    cleaned["thread"] = [p.model_dump() for p in parts]
     save_input(cleaned, input_path)
     console.print(
         f"[cyan]Phân tích #{analysis_id}: chọn {result.count('selected')}, "
@@ -376,26 +482,55 @@ def _build(
     )
 
     # 3) TTS
-    tts_items: list[dict[str, str]] = [
+    # input.json giữ nguyên đường dẫn ảnh (để sửa được); timeline chỉ lấy ảnh có file
+    img_warn = lambda m: console.print(m, style="yellow", markup=False, highlight=False)  # noqa: E731
+    post_images = existing_images(post_images, warn=img_warn)
+    parts = [p.model_copy(update={"images": existing_images(p.images, warn=img_warn)}) for p in parts]
+    # Phần không có chữ: ảnh gộp vào phần có chữ ngay trước (bài gốc chỉ ảnh → đoạn im lặng)
+    post_in, parts_in = fold_image_only(
+        PostInput(author=cleaned["post"]["author"], text=cleaned["post"]["text"], images=post_images), parts
+    )
+    tts_items: list[dict[str, Any]] = [
         {
             "id": "seg_00",
             "kind": "post",
-            "text": cleaned["post"]["text"],
+            "text": post_in.text,
             "author": cleaned["post"]["author"],
+            "likes": cleaned["post"].get("likes"),
+            "part": 1,
+            "images": [i.model_dump() for i in post_in.images],
         }
     ]
+    for p in parts_in:
+        tts_items.append(
+            {
+                "id": part_id(p.idx),
+                "kind": "post",
+                "text": p.text,
+                "author": cleaned["post"]["author"],
+                "likes": p.likes,
+                "part": p.idx,
+                "images": [i.model_dump() for i in p.images],
+            }
+        )
+    branch: str | None = None  # đoạn comment gốc gần nhất: các trả lời lồng ngay sau nó thuộc nhánh này
     for i, c in enumerate(cleaned["comments"], start=1):
+        is_reply = bool(c.get("reply")) and branch is not None
+        if not is_reply:
+            branch = f"seg_{i:02d}"
         tts_items.append(
             {
                 "id": f"seg_{i:02d}",
                 "kind": "comment",
                 "text": c["text"],
                 "author": c["author"],
+                "likes": c.get("likes"),
+                "reply_to": branch if is_reply else None,
             }
         )
 
     # Lọc text rỗng
-    tts_items = [x for x in tts_items if x["text"].strip()]
+    tts_items = [x for x in tts_items if x["text"].strip() or x.get("images")]
     if not tts_items:
         console.print("[red]Không còn text sau khi clean.[/red]")
         raise typer.Exit(code=1)
@@ -410,7 +545,19 @@ def _build(
         elif old is not None and any(s.id == x["id"] and s.override for s in old.segments):
             console.print(f"[yellow]{x['id']}: bỏ lời sửa tay vì comment gốc đã đổi.[/yellow]")
 
-    console.print(f"[cyan]TTS {len(tts_items)} segment(s)...[/cyan]")
+    # Avatar theo tên tài khoản (bảng avatars, có từ lượt cào); ai chưa có thì thẻ vẽ hình người mặc định
+    avatars = copy_avatars(project_name, db.avatar_paths(conn, {x["author"] for x in tts_items}))
+    for x in tts_items:
+        x["avatar"] = avatars.get(x["author"])
+
+    if draft:
+        return _save_draft(
+            conn, project_name=project_name, items=tts_items, params=params,
+            post_voice=post_voice, comment_voice=comment_voice, timeline_path=timeline_path,
+        )
+
+    silent = [x for x in tts_items if not x["text"].strip()]
+    console.print(f"[cyan]TTS {len(tts_items) - len(silent)} segment(s)...[/cyan]")
     tts_results = asyncio.run(
         synthesize_many(
             [
@@ -418,7 +565,7 @@ def _build(
                     {"text": overrides[x["id"]].text, "voice": overrides[x["id"]].voice}
                     if x["id"] in overrides else {"text": x["text"]}
                 )}
-                for x in tts_items
+                for x in tts_items if x["text"].strip()
             ],
             audio_dir=audio_dir,
             cache_dir=TTS_CACHE_DIR,
@@ -437,6 +584,8 @@ def _build(
             words_source=r["words_source"],
         )
     by_id = {r["id"]: r for r in tts_results}
+    for x in silent:
+        by_id[x["id"]] = _silent_result(audio_dir / f"{x['id']}.mp3")
 
     segments_data = []
     for item in tts_items:
@@ -452,6 +601,11 @@ def _build(
                 "words": r["words"],
                 "voice": r["voice"],
                 "override": overrides.get(item["id"]),
+                "likes": item.get("likes"),
+                "part": item.get("part"),
+                "images": item.get("images") or [],
+                "avatar": item["avatar"],
+                "reply_to": item.get("reply_to"),
             }
         )
 
@@ -464,6 +618,7 @@ def _build(
     if old is None:
         _apply_template(new_timeline)
     merged = merge_preserve_manual(old, new_timeline)
+    merged = _with_chats(merged, old, project_name)
 
     # Intro/outro: tạo giọng nếu chưa có (hoặc file audio đã mất)
     bumper_ids = [
@@ -484,19 +639,63 @@ def _build(
     return merged
 
 
+def _save_draft(
+    conn: sqlite3.Connection,
+    *,
+    project_name: str,
+    items: list[dict[str, Any]],
+    params: AnalysisParams,
+    post_voice: str,
+    comment_voice: str,
+    timeline_path: Path,
+) -> Timeline:
+    """Khung timeline CHƯA có giọng: audio "" + thời lượng ước tính; app "Tạo giọng" (resynth) điền sau."""
+    segments_data = []
+    for item in items:
+        if not item["text"].strip():
+            # Bài gốc chỉ ảnh: đoạn im lặng có sẵn file (không cần "Tạo giọng")
+            r = _silent_result(project_dir(project_name) / "audio" / f"{item['id']}.mp3")
+            segments_data.append({**item, "audio": f"projects/{project_name}/audio/{item['id']}.mp3",
+                                  "duration": r["duration"], "words": [], "voice": None})
+            continue
+        duration = max(1.0, estimate_duration(item["text"], params.chars_per_sec))
+        segments_data.append(
+            {
+                **item,
+                "audio": "",
+                "duration": duration,
+                "words": fallback_word_timings(item["text"], duration),
+                "voice": post_voice if item["kind"] == "post" else comment_voice,
+            }
+        )
+    timeline = build_timeline_from_tts(project_name=project_name, segments_data=segments_data, gap=params.gap)
+    _apply_template(timeline)
+    timeline = _with_chats(timeline, None, project_name)
+    save_timeline(timeline, timeline_path)
+    db.sync_timeline(conn, project_name)
+    console.print(f"[green]Đã dựng khung {len(segments_data)} đoạn — chưa tạo giọng.[/green]")
+    return timeline
+
+
+def _silent_result(path: Path) -> dict[str, Any]:
+    """Đoạn im lặng (bài gốc chỉ có ảnh): mp3 lặng 2s, không lời."""
+    silent_audio(path)
+    return {"text": "", "duration": probe_duration(path), "words": [], "voice": None}
+
+
+def _with_chats(timeline: Timeline, old: Timeline | None, project_name: str) -> Timeline:
+    """Chèn lại đoạn ảnh chat (chats.json) vào timeline vừa build, giữ audio/meme/sfx/override theo id."""
+    if old is not None:
+        timeline.segments += [s for s in old.segments if s.kind == "chat"]
+    return apply_chats(
+        timeline, load_chats(project_name), project_name,
+        warn=lambda m: console.print(f"[yellow]{m}[/yellow]", markup=True, highlight=False),
+    )
+
+
 def _apply_template(timeline: Timeline) -> None:
     """Project mới: lấy bg/music/style/intro/outro từ data/video_template.json (nếu có)."""
-    tpl = load_template()
-    if tpl is None:
-        return
-    console.print("[cyan]Áp mẫu cấu hình mặc định (data/video_template.json).[/cyan]")
-    if tpl.bg:
-        timeline.bg = tpl.bg
-    timeline.music = tpl.music
-    timeline.style = tpl.style
-    for name in BUMPER_IDS:
-        b = getattr(tpl, name)
-        setattr(timeline, name, Bumper(text=b.text, voice=b.voice, display=b.display) if b else None)
+    apply_template(timeline, log=lambda m: console.print(f"[cyan]{m}[/cyan]"))
 
 
 # Cho phép: python pipeline/build.py <url> <project>

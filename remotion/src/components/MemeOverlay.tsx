@@ -3,6 +3,7 @@ import {
   AbsoluteFill,
   Img,
   OffthreadVideo,
+  Sequence,
   interpolate,
   spring,
   staticFile,
@@ -15,7 +16,11 @@ import { MissingAsset, isMissingPath, warnMissing } from "./MissingAsset";
 
 type Props = {
   meme: MemeRef;
+  /** true: nằm trong luồng (ngay dưới thẻ, kiểu video Threads) thay vì phủ tuyệt đối theo position */
+  inline?: boolean;
 };
+
+const INLINE_MAX_H = 620;
 
 function extOf(path: string): string {
   const base = path.split("?")[0] ?? path;
@@ -23,7 +28,7 @@ function extOf(path: string): string {
   return i >= 0 ? base.slice(i + 1).toLowerCase() : "";
 }
 
-export const MemeOverlay: React.FC<Props> = ({ meme }) => {
+export const MemeOverlay: React.FC<Props> = ({ meme, inline }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const [broken, setBroken] = useState(false);
@@ -52,6 +57,13 @@ export const MemeOverlay: React.FC<Props> = ({ meme }) => {
   const top = meme.position === "top" ? "12%" : "38%";
 
   if (isMissingPath(meme.file) || broken) {
+    if (inline) {
+      return (
+        <div style={{ position: "relative", width: "72%", height: 360 }}>
+          <MissingAsset path={meme.file} label="Thiếu meme" />
+        </div>
+      );
+    }
     return (
       <AbsoluteFill style={{ top, height: "40%" }}>
         <MissingAsset path={meme.file} label="Thiếu meme" />
@@ -63,12 +75,44 @@ export const MemeOverlay: React.FC<Props> = ({ meme }) => {
   const ext = extOf(meme.file);
   const commonStyle: React.CSSProperties = {
     width: "72%",
-    maxHeight: "100%",
+    maxHeight: inline ? INLINE_MAX_H : "100%",
     objectFit: "contain",
     transform: `scale(${scale})`,
     opacity,
     borderRadius: 16,
   };
+
+  const media =
+    ext === "gif" ? (
+      <Gif src={src} style={commonStyle} fit="contain" />
+    ) : ext === "mp4" || ext === "webm" || ext === "mov" ? (
+      // Sequence để video phát từ đầu clip lúc meme hiện (không lấy theo frame của cả đoạn)
+      <Sequence from={startFrame} durationInFrames={durFrames} layout="none">
+        <OffthreadVideo
+          src={src}
+          volume={meme.volume ?? 1}
+          muted={meme.volume === 0}
+          style={commonStyle}
+          onError={() => {
+            warnMissing("meme", meme.file);
+            setBroken(true);
+          }}
+        />
+      </Sequence>
+    ) : (
+      <Img
+        src={src}
+        style={commonStyle}
+        onError={() => {
+          warnMissing("meme", meme.file);
+          setBroken(true);
+        }}
+      />
+    );
+
+  if (inline) {
+    return <div style={{ width: "100%", display: "flex", justifyContent: "center", pointerEvents: "none" }}>{media}</div>;
+  }
 
   return (
     <AbsoluteFill
@@ -80,28 +124,7 @@ export const MemeOverlay: React.FC<Props> = ({ meme }) => {
         pointerEvents: "none",
       }}
     >
-      {ext === "gif" ? (
-        <Gif src={src} style={commonStyle} fit="contain" />
-      ) : ext === "mp4" || ext === "webm" || ext === "mov" ? (
-        <OffthreadVideo
-          src={src}
-          muted
-          style={commonStyle}
-          onError={() => {
-            warnMissing("meme", meme.file);
-            setBroken(true);
-          }}
-        />
-      ) : (
-        <Img
-          src={src}
-          style={commonStyle}
-          onError={() => {
-            warnMissing("meme", meme.file);
-            setBroken(true);
-          }}
-        />
-      )}
+      {media}
     </AbsoluteFill>
   );
 };

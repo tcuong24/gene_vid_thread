@@ -32,6 +32,20 @@ def clean_text(text: str, *, max_chars: int | None = None) -> str:
     return t
 
 
+def collapse_spaces(text: str) -> str:
+    """Gộp mọi khoảng trắng (kể cả xuống dòng) thành một dấu cách: bản để đọc / so khớp."""
+    return MULTI_SPACE_RE.sub(" ", text).strip()
+
+
+def clean_post_text(text: str) -> str:
+    """Như `clean_text` nhưng giữ xuống dòng (tối đa 1 dòng trống liền nhau) để bài hiện giống app Threads.
+
+    Luôn đúng: `collapse_spaces(clean_post_text(x)) == clean_text(x)`.
+    """
+    lines = [clean_text(line) for line in (text or "").splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
 def _trim_at_sentence(text: str, max_chars: int) -> str:
     """Cắt ~max_chars ở ranh giới câu; nếu không có thì cắt ở khoảng trắng."""
     if len(text) <= max_chars:
@@ -93,3 +107,9 @@ def clean_input_payload(
 if __name__ == "__main__":
     sample = "Xem https://example.com @user 😂😂😂😂 thật sự hay quá! Câu hai dài."
     print(clean_text(sample, max_chars=40))
+    # Bài viết giữ xuống dòng để hiện; gộp lại thì đúng bằng clean_text (lời đọc + khoá cache không đổi)
+    post = "  Đầu  https://x.vn bài\r\n\n\n\n1. Chạy   bộ @ai\n2. Bơi 😂😂😂\n \n"
+    assert clean_post_text(post) == "Đầu bài\n\n1. Chạy bộ\n2. Bơi", repr(clean_post_text(post))
+    assert collapse_spaces(clean_post_text(post)) == clean_text(post)
+    assert clean_post_text(clean_post_text(post)) == clean_post_text(post) and clean_post_text("") == ""
+    print("clean.py smoke ok")

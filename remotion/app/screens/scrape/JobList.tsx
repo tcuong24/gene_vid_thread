@@ -55,7 +55,7 @@ export const JobList: React.FC<{
             <button type="button" className="row-job-body" aria-pressed={j.id === selectedId} onClick={() => onSelect(j)}>
               <span className="col grow">
                 <span className="strong">{j.name}</span>
-                <span className="sub">{SOURCE_LABEL[j.source]} · ≥{j.min_likes} like · tối đa {j.max_posts} bài</span>
+                <span className="sub">{SOURCE_LABEL[j.source]}{j.source === "urls" ? "" : ` · ≥${j.min_likes} like`} · tối đa {j.max_posts} bài</span>
               </span>
               <span className="cell">{scheduleText(j.schedule)}</span>
               <span className="cell">{j.account ? `@${j.account}` : "Xoay vòng"}</span>

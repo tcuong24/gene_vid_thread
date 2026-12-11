@@ -150,8 +150,8 @@ def sync_timeline(conn: sqlite3.Connection, project: str) -> dict[str, int]:
     if tl.music:
         usages.append((tl.music.file, "music", ""))
     for s in tl.segments:
-        if s.meme:
-            usages.append((s.meme.file, "meme", s.id))
+        for m in s.memes:
+            usages.append((m.file, "meme", s.id))
         if s.sfx:
             usages.append((s.sfx.file, "sfx", s.id))
     n_usage = 0

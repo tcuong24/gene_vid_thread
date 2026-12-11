@@ -36,6 +36,7 @@ def cmd_scrape(
     state: Path = typer.Option(STATE_PATH, "--state"),
     max_comments: int = typer.Option(6, "--max-comments"),
     manual: bool = typer.Option(False, "--manual", help="Đọc out nếu đã có sẵn"),
+    dump: Path | None = typer.Option(None, "--dump", help="Ghi toàn bộ payload thô ra file (dò cấu trúc)"),
 ) -> None:
     if manual:
         if not out.exists():
@@ -45,7 +46,9 @@ def cmd_scrape(
     else:
         try:
             data = asyncio.run(
-                scrape_threads(url, state_path=state if state.exists() else None, max_comments=max_comments)
+                scrape_threads(
+                    url, state_path=state if state.exists() else None, max_comments=max_comments, dump_path=dump
+                )
             )
         except Exception as exc:
             console.print(f"[red]Scrape lỗi: {exc}[/red]")

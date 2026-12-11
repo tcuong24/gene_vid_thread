@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ from pydantic import ValidationError
 
 from pipeline import db
 from pipeline.paths import ASSETS_DIR, PROJECTS_DIR, ROOT, project_dir, rel, render_dir
-from pipeline.server.common import REMOTION_DIR, ApiError
+from pipeline.server.common import REMOTION_DIR, ApiError, _db_call
 from pipeline.server.jobs import Job, _child_env, _jobs_lock, _running_job, _start_job, _sync_public_cmd, _which
 from pipeline.template import VideoTemplate, load_template, save_template
 from pipeline.timeline import (
@@ -25,11 +26,13 @@ from pipeline.timeline import (
     Timeline,
     load_timeline,
     stale_parts,
+    total_duration,
     update_timeline_settings,
 )
 
 PROJECT_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
-VOICE_RE = re.compile(r"^[A-Za-z]{2,3}-[A-Za-z]{2,4}-[A-Za-z0-9]+$")
+# giọng edge-tts (vi-VN-...Neural) hoặc VieNeu (vieneu:<tên>)
+VOICE_RE = re.compile(r"^(?:[A-Za-z]{2,3}-[A-Za-z]{2,4}-[A-Za-z0-9]+|vieneu:\w[\w ]{0,39})$")
 
 
 def _check_project(name: str) -> str:
@@ -38,35 +41,114 @@ def _check_project(name: str) -> str:
     return name
 
 
+EXCERPT_CHARS = 160
+
+
+def _iso_epoch(iso: str | None) -> float | None:
+    if not iso:
+        return None
+    try:
+        return datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def _post_from_input(d: Path) -> tuple[str | None, str | None]:
+    try:
+        data = json.loads((d / "input.json").read_text(encoding="utf-8"))
+        return str(data["post"]["author"]), str(data["post"]["text"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+
+
+def project_info(d: Path, overview: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """Một thẻ ở màn Project: file trên đĩa + bài nguồn / lượt chạy cuối trong DB. None = không phải project."""
+    tl_path, in_path = d / "timeline.json", d / "input.json"
+    has_timeline, has_input = tl_path.is_file(), in_path.is_file()
+    if not (has_timeline or has_input):
+        return None
+    renders = []
+    rdir = d / "render"
+    if rdir.is_dir():
+        for f in sorted(rdir.glob("*.mp4")):
+            st = f.stat()
+            renders.append({"file": f.name, "path": rel(f), "size": st.st_size, "mtime": int(st.st_mtime)})
+    job = _running_job(d.name)
+
+    # timeline.json hỏng không được làm hỏng cả danh sách → broken=True
+    tl: Timeline | None = None
+    broken = False
+    if has_timeline:
+        try:
+            tl = load_timeline(tl_path)
+        except (OSError, ValueError):
+            broken = True
+    tl_mtime = tl_path.stat().st_mtime if has_timeline else None
+    updated = tl_mtime if tl_mtime is not None else in_path.stat().st_mtime
+
+    db_row = overview.get(d.name) or {}
+    author, text = db_row.get("author"), db_row.get("text")
+    if author is None and has_input:
+        author, text = _post_from_input(d)
+    excerpt = " ".join((text or "").split())[:EXCERPT_CHARS] or None
+
+    silent = sum(1 for s in tl.segments if not s.audio) if tl else 0
+    last_run = db_row.get("last_run")
+    # Lỗi = lượt build/render cuối thất bại (không tính huỷ tay) và chưa sửa timeline sau lần đó
+    failed = False
+    if last_run and last_run["status"] == "failed" and last_run.get("error") != "cancelled":
+        finished = _iso_epoch(last_run.get("finished_at"))
+        failed = tl_mtime is None or finished is None or finished >= tl_mtime
+    out_mp4 = rdir / "out.mp4"
+    return {
+        "name": d.name,
+        "has_timeline": has_timeline,
+        "has_input": has_input,
+        "renders": renders,
+        "job": job.info() if job else None,
+        "post_id": db_row.get("post_id"),
+        "author": author,
+        "excerpt": excerpt,
+        "updated": int(updated),
+        "duration": round(total_duration(tl), 2) if tl and tl.segments and not silent else None,
+        "segments": len(tl.segments) if tl else 0,
+        "media": sum(len(s.memes) + (1 if s.sfx else 0) for s in tl.segments) if tl else 0,
+        "silent": silent,
+        "pending": len(stale_parts(tl)) if tl else 0,
+        "broken": broken,
+        "failed": failed,
+        "render_outdated": bool(tl_mtime and out_mp4.is_file() and tl_mtime > out_mp4.stat().st_mtime),
+        "last_run": last_run,
+        "chats": _chat_count(d),
+    }
+
+
+def _chat_count(d: Path) -> int:
+    """Số ảnh chat trong project (chats.json); file hỏng → 0."""
+    try:
+        return len(json.loads((d / "chats.json").read_text(encoding="utf-8")).get("chats") or [])
+    except (OSError, ValueError, AttributeError):
+        return 0
+
+
+def _overview() -> dict[str, dict[str, Any]]:
+    try:
+        return _db_call(db.project_overview)
+    except Exception:  # noqa: BLE001 — DB lỗi vẫn liệt kê được project theo thư mục
+        return {}
+
+
 def list_projects() -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if not PROJECTS_DIR.is_dir():
         return out
+    overview = _overview()
     for d in sorted(PROJECTS_DIR.iterdir()):
         if not d.is_dir() or not PROJECT_RE.match(d.name):
             continue
-        has_timeline = (d / "timeline.json").is_file()
-        has_input = (d / "input.json").is_file()
-        if not (has_timeline or has_input):
-            continue
-        renders = []
-        rdir = d / "render"
-        if rdir.is_dir():
-            for f in sorted(rdir.glob("*.mp4")):
-                st = f.stat()
-                renders.append(
-                    {"file": f.name, "path": rel(f), "size": st.st_size, "mtime": int(st.st_mtime)}
-                )
-        job = _running_job(d.name)
-        out.append(
-            {
-                "name": d.name,
-                "has_timeline": has_timeline,
-                "has_input": has_input,
-                "renders": renders,
-                "job": job.info() if job else None,
-            }
-        )
+        info = project_info(d, overview)
+        if info is not None:
+            out.append(info)
     return out
 
 
@@ -154,9 +236,12 @@ def _parse_speech(v: Any, what: str) -> SpeechText | None:
     return sp
 
 
+MAX_MEMES_PER_SEG = 20
+
+
 def _parse_media(v: Any, timeline: Timeline) -> dict[str, SegmentMedia]:
     if not isinstance(v, dict):
-        raise ApiError(HTTPStatus.BAD_REQUEST, "media phải là {seg_id: {meme, sfx}}")
+        raise ApiError(HTTPStatus.BAD_REQUEST, "media phải là {seg_id: {memes, sfx}}")
     by_id = {seg.id: seg for seg in timeline.segments}
     out: dict[str, SegmentMedia] = {}
     for seg_id, item in v.items():
@@ -164,12 +249,17 @@ def _parse_media(v: Any, timeline: Timeline) -> dict[str, SegmentMedia]:
         if seg is None:
             raise ApiError(HTTPStatus.BAD_REQUEST, f"media: không có segment {seg_id!r}")
         m: SegmentMedia = _model(SegmentMedia, item, f"media.{seg_id}")
-        if m.meme is not None:
-            _check_asset(m.meme.file, "meme")
-            if not 0 <= m.meme.at < seg.duration:
-                raise ApiError(HTTPStatus.BAD_REQUEST, f"media.{seg_id}.meme.at phải trong 0..{seg.duration:.2f}")
-            if not 0.1 <= m.meme.duration <= 30:
-                raise ApiError(HTTPStatus.BAD_REQUEST, f"media.{seg_id}.meme.duration phải trong 0.1..30")
+        if len(m.memes) > MAX_MEMES_PER_SEG:
+            raise ApiError(HTTPStatus.BAD_REQUEST, f"media.{seg_id}: tối đa {MAX_MEMES_PER_SEG} meme mỗi đoạn")
+        for i, meme in enumerate(m.memes):
+            where = f"media.{seg_id}.memes[{i}]"
+            _check_asset(meme.file, "meme")
+            if not 0 <= meme.at < seg.duration:
+                raise ApiError(HTTPStatus.BAD_REQUEST, f"{where}.at phải trong 0..{seg.duration:.2f}")
+            if not 0.1 <= meme.duration <= 30:
+                raise ApiError(HTTPStatus.BAD_REQUEST, f"{where}.duration phải trong 0.1..30")
+            if meme.volume is not None and not 0 <= meme.volume <= 1:
+                raise ApiError(HTTPStatus.BAD_REQUEST, f"{where}.volume phải trong 0..1")
         if m.sfx is not None:
             _check_asset(m.sfx.file, "sfx")
             if not 0 <= m.sfx.at < seg.duration:
@@ -202,7 +292,7 @@ def _timeline_response(timeline: Timeline) -> dict[str, Any]:
 def save_timeline_settings(project: str, body: dict[str, Any]) -> dict[str, Any]:
     """PUT /api/projects/<p>/timeline — chỉ các khoá có trong body được đổi.
 
-    Khoá: bg, music {file, volume, duck?}, gap, style, media {seg: {meme, sfx}},
+    Khoá: bg, music {file, volume, duck?}, gap, style, media {seg: {memes[], sfx}} (body cũ {meme} vẫn nhận),
     overrides {seg: {text, voice} | null}, intro / outro {text, voice, display} | null.
     Trả {timeline, stale}: stale = phần cần "Tạo giọng" (POST .../tts).
     """
@@ -288,8 +378,12 @@ def start_build(project: str, body: dict[str, Any]) -> Job:
     post_id = body.get("post_id")
     if post_id is not None and (not isinstance(post_id, int) or isinstance(post_id, bool) or post_id < 1):
         raise ApiError(HTTPStatus.BAD_REQUEST, "post_id phải là số nguyên dương")
-    manual = bool(body.get("manual", True)) and post_id is None
     url = str(body.get("url") or "").strip()
+    if post_id is None and not url and bool(body.get("manual", True)):
+        # Project gắn với bài trong kho → build lại từ DB (đủ comment + lựa chọn tay),
+        # không từ input.json (analyze đã ghi đè chỉ còn comment được chọn lần trước)
+        post_id = _db_call(db.find_post_for_project, project)
+    manual = bool(body.get("manual", True)) and post_id is None
     if post_id is not None:
         url = "manual://local"  # bỏ qua: build.py --post lấy bài từ DB
     elif manual:
@@ -326,6 +420,8 @@ def start_build(project: str, body: dict[str, Any]) -> Job:
             raise ApiError(HTTPStatus.BAD_REQUEST, "gap phải là số trong 0..2 (giây)")
         cmd += ["--gap", str(float(gap))]
 
+    if body.get("draft") is True:
+        cmd.append("--draft")  # chỉ dựng khung, tạo giọng sau ở màn Cấu hình video
     steps = [(cmd, ROOT), _sync_public_cmd()]
     return _start_job(project, "build", steps)
 
@@ -333,6 +429,10 @@ def start_build(project: str, body: dict[str, Any]) -> Job:
 def start_render(project: str, body: dict[str, Any]) -> Job:
     if not (project_dir(project) / "timeline.json").is_file():
         raise ApiError(HTTPStatus.BAD_REQUEST, f"{project} chưa có timeline.json — build trước")
+    tl = load_timeline(project_dir(project) / "timeline.json")
+    silent = [s.id for s in tl.segments if not s.audio] if tl is not None else []
+    if silent:
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"Còn {len(silent)} đoạn chưa tạo giọng — bấm 'Tạo giọng' trước khi render")
     preview = bool(body.get("preview", False))
     anonymize = bool(body.get("anonymize", False))
     kind = "render_preview" if preview else "render"

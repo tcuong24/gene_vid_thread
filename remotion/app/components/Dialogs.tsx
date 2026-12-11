@@ -55,9 +55,11 @@ export const PromptDialog: React.FC<{
   initial: string;
   confirmLabel: string;
   hint?: string;
+  /** cho bấm xác nhận khi chưa sửa giá trị gợi ý (vd. tên bản sao đề xuất sẵn) */
+  allowUnchanged?: boolean;
   onSubmit: (value: string) => void;
   onCancel: () => void;
-}> = ({ title, label, initial, confirmLabel, hint, onSubmit, onCancel }) => {
+}> = ({ title, label, initial, confirmLabel, hint, allowUnchanged, onSubmit, onCancel }) => {
   const [value, setValue] = useState(initial);
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -67,7 +69,7 @@ export const PromptDialog: React.FC<{
     const dot = initial.lastIndexOf(".");
     el.setSelectionRange(0, dot > 0 ? dot : initial.length); // chọn phần tên, giữ nguyên đuôi
   }, [initial]);
-  const ok = value.trim() !== "" && value.trim() !== initial;
+  const ok = value.trim() !== "" && (allowUnchanged || value.trim() !== initial);
   return (
     <Shell title={title} onClose={onCancel}>
       <label className="dlg-label" htmlFor="dlg-input">{label}</label>

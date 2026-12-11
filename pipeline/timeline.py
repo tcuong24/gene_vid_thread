@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 
 # --- Schema hợp đồng chung với remotion/src/types.ts (nguồn: docs/SCHEMA.md) ---
@@ -23,6 +23,12 @@ class MemeRef(BaseModel):
     at: float
     duration: float
     position: Literal["top", "center"] = "center"
+    volume: float | None = None  # tiếng của meme video (0..1); None → 1.0, 0 = tắt tiếng
+
+
+def _fold_meme(meme: MemeRef | None, memes: list[MemeRef]) -> list[MemeRef]:
+    """Timeline/body cũ chỉ có `meme` (một cái) → gộp vào đầu danh sách `memes`."""
+    return [meme, *memes] if meme is not None else memes
 
 
 class SfxRef(BaseModel):
@@ -39,18 +45,56 @@ class SegmentOverride(BaseModel):
     source: str
 
 
+class ChatRef(BaseModel):
+    """Đoạn `kind: "chat"`: tin trong ảnh chat. Remotion vẽ một thẻ cho cả nhóm (`group`), mở tới `reveal_bottom`."""
+
+    group: str  # id ảnh (chat<k>)
+    image: str  # relative public/, vd. projects/<p>/chats/chat1.png
+    width: int  # kích thước ảnh gốc (pixel)
+    height: int
+    crop_top: int  # cắt bỏ phía trên (thanh trạng thái, hoặc cả thanh tên khi style.chat_head = false)
+    reveal_bottom: int  # đáy tin này trong ảnh gốc — thẻ mở tới đây khi tin bắt đầu đọc
+    side: Literal["L", "R"]
+
+
+class ImageRef(BaseModel):
+    """Ảnh trong bài/phần (chỉ để nhìn). `file` relative public/, vd. projects/<p>/images/<code>_1_0.jpg."""
+
+    file: str
+    width: int
+    height: int
+
+
+def part_id(n: int) -> str:
+    """Id đoạn của phần thứ n trong chuỗi bài: phần 1 = seg_00, phần n ≥ 2 = part_NN (ổn định, không theo vị trí)."""
+    return "seg_00" if n == 1 else f"part_{n:02d}"
+
+
 class Segment(BaseModel):
     id: str
-    kind: Literal["post", "comment"]
+    kind: Literal["post", "comment", "chat"]
     author: str
     text: str
     audio: str  # đường dẫn tương đối từ public/
     duration: float
     words: list[Word] = Field(default_factory=list)
-    meme: MemeRef | None = None
+    meme: MemeRef | None = None  # kiểu cũ (một meme); đọc vào thì gộp sang `memes`, ghi ra luôn null
+    memes: list[MemeRef] = Field(default_factory=list)  # nhiều meme trong một đoạn, `at` tính từ đầu đoạn
     sfx: SfxRef | None = None
     voice: str | None = None  # giọng đã dùng tạo audio (build/resynth ghi)
     override: SegmentOverride | None = None
+    likes: int | None = None  # lượt thích từ input (hiện trên card kiểu Threads); timeline cũ thiếu → không hiện số
+    chat: ChatRef | None = None  # chỉ có khi kind == "chat"
+    part: int | None = None  # kind "post": số phần trong chuỗi (1 = seg_00); timeline cũ thiếu
+    images: list[ImageRef] = Field(default_factory=list)  # kind "post": ảnh của phần (hiện cùng câu cuối)
+    avatar: str | None = None  # ảnh đại diện của `author`, relative public/; thiếu → hình người mặc định
+    reply_to: str | None = None  # kind "comment": id đoạn comment gốc của nhánh (trả lời lồng, đứng liền sau nó)
+
+    @model_validator(mode="after")
+    def _legacy_meme(self) -> "Segment":
+        self.memes = _fold_meme(self.meme, self.memes)
+        self.meme = None
+        return self
 
 
 class MusicRef(BaseModel):
@@ -65,7 +109,11 @@ class Style(BaseModel):
     card: Literal["dark", "light", "glass"] = "dark"
     font_size: float = 36  # cỡ chữ card bài gốc (comment nhỏ hơn 4px)
     caption: Literal["word", "line", "off"] = "word"
-    caption_pos: Literal["below", "middle", "bottom"] = "bottom"
+    caption_pos: Literal["top", "below", "middle", "bottom"] = "bottom"
+    chat_anim: float | None = Field(default=None, ge=0.2, le=3.0)  # giây chạy hiệu ứng thẻ ảnh chat; None → 0.75
+    chat_head: bool | None = None  # giữ thanh tên người chat ở đầu ảnh; None → true
+    chat_caption: bool | None = None  # phụ đề cho đoạn chat; None → false
+    post_reveal: Literal["sentence", "off"] | None = None  # bài hiện dần theo câu; None → "sentence"
 
 
 class Bumper(BaseModel):
@@ -84,6 +132,7 @@ class Timeline(BaseModel):
     bg: str = "assets/bg/.gitkeep"
     music: MusicRef | None = None
     gap: float = 0.4
+    chat_gap: float | None = Field(default=None, ge=0, le=2)  # nghỉ giữa 2 tin cùng một ảnh chat; None → 0.15
     segments: list[Segment] = Field(default_factory=list)
     style: Style | None = None
     intro: Bumper | None = None
@@ -93,22 +142,67 @@ class Timeline(BaseModel):
 # --- Input scrape schema ---
 
 
+class ImageIn(BaseModel):
+    file: str  # relative public/ (projects/<p>/images/...)
+    width: int
+    height: int
+
+
 class PostInput(BaseModel):
     author: str
     text: str
     likes: int = 0
+    images: list[ImageIn] = Field(default_factory=list)
+
+
+class PartInput(BaseModel):
+    """Phần tác giả tự nối (2..N) của bài."""
+
+    idx: int
+    text: str
+    likes: int = 0
+    images: list[ImageIn] = Field(default_factory=list)
 
 
 class CommentInput(BaseModel):
     author: str
     text: str
     likes: int = 0
+    reply: bool = False  # trả lời lồng: thuộc nhánh của comment không-reply gần nhất phía trên
+
+
+def parse_thread(items: object) -> list[PartInput]:
+    """`thread` của input.json → phần 2..N. Nhập tay thiếu `idx` → theo vị trí; sai → ValueError dễ hiểu."""
+    if not isinstance(items, list):
+        raise ValueError("thread phải là danh sách các phần")
+    parts: list[PartInput] = []
+    for n, item in enumerate(items, start=2):
+        if isinstance(item, PartInput):
+            parts.append(item)
+            continue
+        if not isinstance(item, dict) or not (isinstance(item.get("text"), str) or item.get("images")):
+            raise ValueError(f"thread: phần thứ {n - 1} cần `text` (hoặc `images`)")
+        try:
+            parts.append(PartInput.model_validate({"text": "", **item, "idx": n if item.get("idx") is None else item["idx"]}))
+        except ValidationError as exc:
+            e = exc.errors()[0]
+            raise ValueError(f"thread: phần thứ {n - 1}, {'.'.join(map(str, e['loc']))}: {e['msg']}") from exc
+    ids = [p.idx for p in parts]
+    if any(i < 2 for i in ids) or len(set(ids)) != len(ids):
+        raise ValueError(f"thread: `idx` phải từ 2 và không trùng, đang là {ids}")
+    return parts
 
 
 class InputData(BaseModel):
     source_url: str = ""
     post: PostInput
+    thread: list[PartInput] = Field(default_factory=list)
     comments: list[CommentInput] = Field(default_factory=list)
+
+    @field_validator("thread", mode="before")
+    @classmethod
+    def _thread(cls, v: object) -> list[PartInput]:
+        return parse_thread(v if v is not None else [])
 
 
 def load_input(path: Path) -> InputData:
@@ -133,6 +227,7 @@ def merge_preserve_manual(old: Timeline | None, new: Timeline) -> Timeline:
     new.bg = old.bg
     new.music = old.music
     new.style = old.style
+    new.chat_gap = old.chat_gap
     new.intro = old.intro
     new.outro = old.outro
 
@@ -141,14 +236,14 @@ def merge_preserve_manual(old: Timeline | None, new: Timeline) -> Timeline:
         prev = old_by_id.get(seg.id)
         if prev is None:
             continue
-        seg.meme = prev.meme
+        seg.memes = prev.memes
         seg.sfx = prev.sfx
 
     return new
 
 
 def valid_override(old: Timeline | None, seg_id: str, source_text: str) -> SegmentOverride | None:
-    """Override của `seg_id` trong timeline cũ, chỉ khi `source` khớp text gốc mới.
+    """Override của `seg_id` trong timeline cũ, chỉ khi `source` khớp text gốc mới (không kể khoảng trắng).
 
     Tập comment đổi thì id trỏ sang comment khác → bỏ lời sửa (khác meme/sfx vẫn theo id).
     """
@@ -156,7 +251,12 @@ def valid_override(old: Timeline | None, seg_id: str, source_text: str) -> Segme
         return None
     for s in old.segments:
         if s.id == seg_id and s.override is not None:
-            return s.override if s.override.source == source_text else None
+            ov = s.override
+            if ov.source.split() != source_text.split():
+                return None
+            # Chỉ khác khoảng trắng (bản cũ gộp xuống dòng) → vẫn là bài đó; chưa sửa lời thì lấy chữ mới
+            text = source_text if ov.text == ov.source else ov.text
+            return ov.model_copy(update={"text": text, "source": source_text})
     return None
 
 
@@ -182,6 +282,11 @@ def build_timeline_from_tts(
                 words=[Word(**w) for w in item.get("words", [])],
                 voice=item.get("voice"),
                 override=item.get("override"),
+                likes=item.get("likes"),
+                part=item.get("part"),
+                images=[ImageRef(**i) for i in item.get("images") or []],
+                avatar=item.get("avatar"),
+                reply_to=item.get("reply_to"),
             )
         )
     return Timeline(fps=fps, bg=bg, gap=gap, segments=segments)
@@ -201,10 +306,17 @@ _UNSET: object = object()
 
 
 class SegmentMedia(BaseModel):
-    """Meme/sfx của một segment gửi từ app (None = bỏ)."""
+    """Meme/sfx của một segment gửi từ app (danh sách rỗng / None = bỏ)."""
 
-    meme: MemeRef | None = None
+    meme: MemeRef | None = None  # body kiểu cũ; gộp vào `memes`
+    memes: list[MemeRef] = Field(default_factory=list)
     sfx: SfxRef | None = None
+
+    @model_validator(mode="after")
+    def _legacy_meme(self) -> "SegmentMedia":
+        self.memes = _fold_meme(self.meme, self.memes)
+        self.meme = None
+        return self
 
 
 class SpeechText(BaseModel):
@@ -259,7 +371,7 @@ def update_timeline_settings(
         for seg_id, m in media.items():  # type: ignore[union-attr]
             if seg_id not in by_id:
                 raise KeyError(seg_id)
-            by_id[seg_id].meme = m.meme
+            by_id[seg_id].memes = sorted(m.memes, key=lambda x: x.at)
             by_id[seg_id].sfx = m.sfx
     if overrides is not _UNSET:
         for seg_id, o in overrides.items():  # type: ignore[union-attr]
@@ -284,12 +396,12 @@ def update_timeline_settings(
 
 
 def stale_parts(timeline: Timeline) -> list[str]:
-    """Id cần tạo giọng: segment có override khác text/voice hiện tại; intro/outro chưa có audio."""
+    """Id cần tạo giọng: segment chưa có audio (khung nháp) hoặc override khác text/voice; intro/outro chưa có audio."""
     out: list[str] = []
     if timeline.intro is not None and (not timeline.intro.audio or timeline.intro.duration <= 0):
         out.append("intro")
     for s in timeline.segments:
-        if s.override is not None and (s.override.text != s.text or s.override.voice != s.voice):
+        if not s.audio or (s.override is not None and (s.override.text != s.text or s.override.voice != s.voice)):
             out.append(s.id)
     if timeline.outro is not None and (not timeline.outro.audio or timeline.outro.duration <= 0):
         out.append("outro")
@@ -310,11 +422,37 @@ def timeline_parts(timeline: Timeline) -> list[tuple[str, float]]:
     return parts
 
 
+DEFAULT_CHAT_GAP = 0.15
+
+
+def _part_groups(timeline: Timeline) -> list[str | None]:
+    """Nhóm ảnh chat của từng phần (cùng thứ tự `timeline_parts`); None = không phải đoạn chat."""
+    out: list[str | None] = []
+    if timeline.intro is not None and timeline.intro.audio and timeline.intro.duration > 0:
+        out.append(None)
+    out.extend(s.chat.group if s.kind == "chat" and s.chat is not None else None for s in timeline.segments)
+    if timeline.outro is not None and timeline.outro.audio and timeline.outro.duration > 0:
+        out.append(None)
+    return out
+
+
+def gap_after(timeline: Timeline, i: int, groups: list[str | None] | None = None) -> float:
+    """Khoảng nghỉ giữa phần i và i+1: `chat_gap` nếu cả hai là tin của cùng một ảnh chat, không thì `gap`.
+
+    Phải khớp `gapAfter` trong remotion/src/types.ts.
+    """
+    g = groups if groups is not None else _part_groups(timeline)
+    if 0 <= i < len(g) - 1 and g[i] is not None and g[i] == g[i + 1]:
+        return timeline.chat_gap if timeline.chat_gap is not None else DEFAULT_CHAT_GAP
+    return timeline.gap
+
+
 def total_duration(timeline: Timeline) -> float:
     parts = timeline_parts(timeline)
     if not parts:
         return 0.0
-    return sum(d for _, d in parts) + timeline.gap * (len(parts) - 1)
+    groups = _part_groups(timeline)
+    return sum(d for _, d in parts) + sum(gap_after(timeline, i, groups) for i in range(len(parts) - 1))
 
 
 if __name__ == "__main__":
@@ -342,4 +480,58 @@ if __name__ == "__main__":
     )
     assert abs(total_duration(sample) - (2.0 + sample.gap)) < 1e-9, total_duration(sample)
     assert stale_parts(sample) == ["outro"], stale_parts(sample)
+    # Ảnh chat: chat_gap giữa 2 tin cùng ảnh, gap cho mọi cặp khác
+    seg = lambda i, d: Segment(id=i, kind="post" if i == "seg_00" else "comment", author="a", text="x",  # noqa: E731
+                               audio="a.mp3", duration=d)
+    chat = lambda i, g: Segment(id=f"chat{g}_{i:02d}", kind="chat", author="L", text="x", audio="a.mp3",  # noqa: E731
+                                duration=1.0, chat=ChatRef(group=f"chat{g}", image="p.png", width=828, height=1792,
+                                                           crop_top=88, reveal_bottom=300, side="L"))
+    tl = Timeline(fps=30, bg="b", gap=0.4, segments=[seg("seg_00", 2.0), chat(1, 1), chat(2, 1), chat(1, 2), seg("seg_01", 3.0)])
+    assert abs(total_duration(tl) - (2 + 1 + 1 + 1 + 3 + 0.4 + 0.15 + 0.4 + 0.4)) < 1e-9, total_duration(tl)
+    assert Timeline.model_validate_json(tl.model_dump_json()).segments[1].chat.crop_top == 88
+    assert Timeline(fps=30, bg="b", gap=0.4, segments=[]).chat_gap is None
+    # Chuỗi bài viết: phần tự nối part_NN + ảnh; khoảng nghỉ giữa các phần = gap thường
+    post = lambda i, n, d: Segment(id=i, kind="post", author="a", text="x", audio="a.mp3", duration=d,  # noqa: E731
+                                   part=n, images=[ImageRef(file="projects/p/images/c_1_0.jpg", width=1080,
+                                                            height=810)] if n == 1 else [])
+    th = Timeline(fps=30, bg="b", gap=0.4, segments=[post("seg_00", 1, 2.0), post("part_02", 2, 1.0),
+                                                       post("part_03", 3, 1.5), seg("seg_01", 3.0)])
+    back = Timeline.model_validate_json(th.model_dump_json())
+    assert back.segments[0].images[0].height == 810 and back.segments[2].part == 3, back.segments[0]
+    assert abs(total_duration(th) - (2 + 1 + 1.5 + 3 + 0.4 * 3)) < 1e-9, total_duration(th)
+    av = build_timeline_from_tts(project_name="p", segments_data=[
+        {"id": "seg_00", "kind": "post", "author": "a", "text": "x", "audio": "", "duration": 1, "avatar": "projects/p/images/avatars_a.jpg"},
+        {"id": "seg_01", "kind": "comment", "author": "b", "text": "x", "audio": "", "duration": 1, "reply_to": "seg_00"}])
+    assert [s.reply_to for s in av.segments] == [None, "seg_00"], av.segments
+    assert InputData.model_validate({"post": {"author": "a", "text": "t"}, "comments": [
+        {"author": "b", "text": "x"}, {"author": "c", "text": "y", "reply": True}]}).comments[1].reply is True
+    assert [s.avatar for s in av.segments] == ["projects/p/images/avatars_a.jpg", None], av.segments
+    assert part_id(1) == "seg_00" and part_id(2) == "part_02" and part_id(12) == "part_12"
+    old = Segment.model_validate({"id": "seg_00", "kind": "post", "author": "a", "text": "x", "audio": "", "duration": 1})
+    assert old.images == [] and old.part is None and Style().post_reveal is None
+    assert Style(post_reveal="off").post_reveal == "off"
+    inp = InputData.model_validate({"post": {"author": "a", "text": "t"}, "comments": []})
+    assert inp.thread == [] and inp.post.images == []
+    inp2 = InputData.model_validate({"post": {"author": "a", "text": "t", "images": [{"file": "f.jpg", "width": 1,
+                                     "height": 1}]}, "thread": [{"idx": 2, "text": "p2"}], "comments": []})
+    assert inp2.thread[0].idx == 2 and inp2.thread[0].images == [] and inp2.post.images[0].file == "f.jpg"
+    # Nhập tay: thiếu idx → theo vị trí (2, 3…); idx trùng / < 2 → lỗi rõ
+    inp3 = InputData.model_validate({"post": {"author": "a", "text": "t"}, "thread": [{"text": "b"}, {"text": "c"}]})
+    assert [p.idx for p in inp3.thread] == [2, 3], inp3.thread
+    for bad in ([{"idx": 1, "text": "b"}], [{"idx": 2, "text": "b"}, {"idx": 2, "text": "c"}], ["chữ"], [{"likes": 1}]):
+        try:
+            parse_thread(bad)
+        except ValueError as exc:
+            assert "thread" in str(exc), exc
+        else:
+            raise AssertionError(bad)
+    # Lời sửa tay lưu theo bản một dòng vẫn khớp bài nay giữ xuống dòng
+    def ov_tl(text: str, source: str) -> Timeline:
+        return Timeline(segments=[Segment(id="seg_00", kind="post", author="a", text=source, audio="a.mp3", duration=1,
+                                          override=SegmentOverride(text=text, voice="V", source=source))])
+    ov = valid_override(ov_tl("lời sửa", "a 1. b"), "seg_00", "a\n1. b")
+    assert ov is not None and (ov.text, ov.source) == ("lời sửa", "a\n1. b"), ov
+    ov = valid_override(ov_tl("a 1. b", "a 1. b"), "seg_00", "a\n1. b")  # chỉ đổi giọng → lấy chữ có xuống dòng
+    assert ov is not None and (ov.text, ov.voice) == ("a\n1. b", "V"), ov
+    assert valid_override(ov_tl("lời sửa", "a 1. b"), "seg_00", "a\n1. c") is None
     print(json.dumps(json.loads(sample.model_dump_json()), ensure_ascii=False, indent=2))

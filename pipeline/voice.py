@@ -6,6 +6,7 @@ Chỉ đổi text/voice/audio/duration/words của phần được làm; meme/sf
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -96,6 +97,26 @@ async def synth_parts(
         log(f"  → {meta['duration']:.2f}s")
         done.append(part_id)
     return done
+
+
+PREVIEW_DIR = TTS_CACHE_DIR / "preview"
+
+
+def voice_label(voice: str) -> str:
+    """Tên đọc được của giọng: "vieneu:Ngọc Huyền" → "Ngọc Huyền", "vi-VN-HoaiMyNeural" → "Hoai My"."""
+    if voice.startswith("vieneu:"):
+        return voice.removeprefix("vieneu:")
+    name = voice.split("-")[-1].removesuffix("Neural")
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
+
+
+async def preview_voice(voice: str) -> Path:
+    """Câu demo ngắn của một giọng (nút "Nghe thử giọng" ở app); tạo lần đầu, sau đó lấy cache."""
+    text = f"Xin chào, mình là {voice_label(voice)}."
+    out = PREVIEW_DIR / f"{cache_key(text, voice)}.mp3"
+    if not out.is_file():
+        await synthesize_one(text, voice, out, TTS_CACHE_DIR)
+    return out
 
 
 def missing_bumper_audio(timeline: Timeline, root: Path) -> list[str]:

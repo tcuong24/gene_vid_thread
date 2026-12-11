@@ -13,7 +13,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from pipeline.analyze import AnalysisParams, estimate_duration
-from pipeline.db.repo import finish_scrape, start_scrape, upsert_comments, upsert_post
+from pipeline.db.parts import list_media, list_parts
+from pipeline.db.comments import comment_rows, upsert_comments
+from pipeline.db.repo import finish_scrape, start_scrape, upsert_post
 
 PostStatus = Literal["fresh", "project", "error"]
 Sort = Literal["newest", "likes", "comments"]
@@ -30,10 +32,14 @@ _STATUS_SQL = """CASE
 _BASE = f"""
 SELECT p.*, c.slug AS category_slug, c.name AS category_name,
   (SELECT COUNT(*) FROM comments cm WHERE cm.post_id = p.id) AS n_comments,
+  (SELECT COUNT(*) FROM post_parts pp WHERE pp.post_id = p.id AND pp.excluded = 0) AS n_parts,
+  (SELECT COUNT(*) FROM post_media pm WHERE pm.post_id = p.id AND pm.local_path IS NOT NULL) AS n_media,
+  av.local_path AS avatar_path,
   COALESCE(p.last_scraped_at, p.first_seen_at) AS scraped_at,
   {_STATUS_SQL} AS status
 FROM threads_posts p
 LEFT JOIN categories c ON c.id = p.category_id
+LEFT JOIN avatars av ON av.author = p.author
 """
 
 
@@ -62,7 +68,22 @@ def _item(r: sqlite3.Row) -> dict[str, Any]:
         "status": r["status"],
         "hidden": bool(r["hidden"]),
         "read_sec": round(estimate_duration(text, CHARS_PER_SEC)),
+        "parts_count": r["n_parts"],
+        "media_count": r["n_media"],
+        "avatar": media_url(r["avatar_path"]),
     }
+
+
+def media_url(local_path: str | None) -> str | None:
+    """`media/<shortcode>/<file>` (post_media.local_path) → URL ảnh qua API `GET /api/media/<shortcode>/<file>`."""
+    if not local_path or not local_path.startswith("media/"):
+        return None
+    return "/api/" + local_path
+
+
+def _media_out(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"url": u, "width": m["width"], "height": m["height"]}
+            for m in rows if (u := media_url(m.get("local_path"))) is not None]
 
 
 def _cutoff(period: Period) -> str | None:
@@ -161,19 +182,18 @@ def get_post(conn: sqlite3.Connection, post_id: int) -> dict[str, Any] | None:
         decisions = {d["comment_id"]: d for d in conn.execute(
             "SELECT * FROM comment_decisions WHERE analysis_run_id = ?", (analysis_id,))}
     comments = []
-    for c in conn.execute(
-        "SELECT id, author, text_raw, likes, first_seen_at FROM comments WHERE post_id = ? ORDER BY likes DESC, id",
-        (post_id,),
-    ):
+    for c in comment_rows(conn, post_id):
         d = decisions.get(c["id"])
         comments.append({
-            "id": c["id"], "author": c["author"], "text": c["text_raw"], "likes": c["likes"],
+            "id": c["id"], "parent_id": c["parent_id"], "author": c["author"], "avatar": media_url(c["avatar_path"]), "text": c["text_raw"], "likes": c["likes"],
             "first_seen_at": c["first_seen_at"],
             "decision": d["decision"] if d else None, "reason": d["reason"] if d else None,
             "rank": d["rank"] if d else None,
+            "pick": c["manual_pick"], "pick_rank": c["manual_rank"],
             "est_duration": d["est_duration"] if d else round(estimate_duration(c["text_raw"], CHARS_PER_SEC), 1),
         })
     post["comments_list"] = comments
+    post["manual_fill"] = bool(r["manual_fill"])
     post["analysis_id"] = analysis_id
     post["scrapes"] = [dict(s) for s in conn.execute(
         """SELECT s.id, s.engine, s.status, s.comments_found, s.reply_count_seen, s.error, s.debug_dump_rel,
@@ -182,6 +202,13 @@ def get_post(conn: sqlite3.Connection, post_id: int) -> dict[str, Any] | None:
            WHERE s.post_id = ? ORDER BY s.id DESC LIMIT 10""",
         (post_id,),
     )]
+    # Chuỗi bài: ảnh bài gốc + phần tự nối (kể cả phần đã loại, để app hiện nút "Hoàn tác")
+    post["media"] = _media_out(list_media(conn, post_id, 1))
+    post["parts"] = [
+        {"idx": p["idx"], "text": p["text"], "likes": p["likes"], "excluded": p["excluded"],
+         "media": _media_out(p["media"])}
+        for p in list_parts(conn, post_id, include_excluded=True)
+    ]
     return post
 
 
@@ -199,6 +226,37 @@ def update_post(conn: sqlite3.Connection, post_id: int, *, category: str | None 
         conn.execute("UPDATE threads_posts SET category_id = ? WHERE id = ?", (cat_id, post_id))
     if hidden is not None:
         conn.execute("UPDATE threads_posts SET hidden = ? WHERE id = ?", (int(hidden), post_id))
+    conn.commit()
+    return True
+
+
+# --- Chọn comment bằng tay ---
+
+
+class CommentPick(BaseModel):
+    id: int
+    pick: Literal["include", "exclude"] | None = None
+    rank: int | None = Field(None, ge=1)
+
+
+class PicksIn(BaseModel):
+    picks: list[CommentPick] = Field(default_factory=list, max_length=5000)
+    fill: bool | None = None
+
+
+def set_picks(conn: sqlite3.Connection, post_id: int, data: PicksIn) -> bool:
+    """Ghi chọn/loại tay cho các comment trong `data` (comment không nhắc tới giữ nguyên). False nếu không có bài."""
+    if conn.execute("SELECT 1 FROM threads_posts WHERE id = ?", (post_id,)).fetchone() is None:
+        return False
+    ids = {int(x["id"]) for x in conn.execute("SELECT id FROM comments WHERE post_id = ?", (post_id,))}
+    bad = [x.id for x in data.picks if x.id not in ids]
+    if bad:
+        raise ValueError(f"Comment không thuộc bài {post_id}: {bad[:5]}")
+    for x in data.picks:
+        rank = x.rank if x.pick == "include" else None
+        conn.execute("UPDATE comments SET manual_pick = ?, manual_rank = ? WHERE id = ?", (x.pick, rank, x.id))
+    if data.fill is not None:
+        conn.execute("UPDATE threads_posts SET manual_fill = ? WHERE id = ?", (int(data.fill), post_id))
     conn.commit()
     return True
 
