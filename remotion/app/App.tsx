@@ -49,8 +49,13 @@ export const App: React.FC = () => {
   // null = đang kiểm tra; false = server Python chưa chạy
   const [apiOk, setApiOk] = useState<boolean | null>(null);
   useEffect(() => {
-    listProjects().then(() => setApiOk(true), () => setApiOk(false));
-  }, []);
+    if (apiOk) return;
+    const check = () => void listProjects().then(() => setApiOk(true), () => setApiOk(false));
+    if (apiOk === null) return check();
+    // Server chưa chạy → thử lại đều đặn, chạy rồi thì nhãn tự mất
+    const timer = window.setInterval(check, 5000);
+    return () => window.clearInterval(timer);
+  }, [apiOk]);
 
   const go = (hash: string) => {
     window.location.hash = hash;

@@ -27,6 +27,8 @@ export type SegmentOverride = {
   text: string;
   voice: string;
   source: string;
+  /** lời đọc riêng cho TTS, khác chữ trên video; thiếu → đọc `text` */
+  speech?: string | null;
 };
 
 /** Đoạn `kind: "chat"`: tin trong ảnh chat. Một thẻ cho cả nhóm (`group`), mở tới `reveal_bottom` khi tin bắt đầu. */
@@ -52,7 +54,10 @@ export type Segment = {
   id: string;
   kind: "post" | "comment" | "chat";
   author: string;
+  /** chữ HIỆN trên thẻ + phụ đề (`words` là các từ của chữ này) */
   text: string;
+  /** lời đang có audio khi khác `text` (chỉnh tay cho TTS); thiếu → đọc đúng `text` */
+  speech?: string | null;
   /** đường dẫn tương đối từ public/, ví dụ "projects/video_001/audio/seg_00.mp3"; "" = chưa tạo giọng (khung nháp) */
   audio: string;
   duration: number;
@@ -105,13 +110,18 @@ export type Style = {
   chat_caption?: boolean | null;
   /** bài hiện dần theo câu ("off" = mỗi phần hiện cả một lần); thiếu → "sentence" */
   post_reveal?: "sentence" | "off" | null;
+  /** logo kênh ở giữa đỉnh khung suốt video; thiếu → false */
+  logo?: boolean | null;
 };
 
 /** Intro / outro. audio "" + duration 0 = chưa tạo giọng (không phát, không tính thời lượng) */
 export type Bumper = {
   text: string;
   voice: string;
-  display: "big" | "voice";
+  /** chữ lớn giữa màn | chỉ đọc | màn logo kênh + câu đang đọc */
+  display: "big" | "voice" | "logo";
+  /** lời đọc riêng, khác chữ hiện; thiếu → đọc `text` */
+  speech?: string | null;
   audio: string;
   duration: number;
   words: Word[];
@@ -145,6 +155,7 @@ export const DEFAULT_STYLE: Style = {
   chat_head: true,
   chat_caption: false,
   post_reveal: "sentence",
+  logo: false,
 };
 
 export const DEFAULT_CHAT_GAP = 0.15;
@@ -164,12 +175,18 @@ export type TimelinePart =
 
 const hasVoice = (b?: Bumper | null): b is Bumper => !!b && !!b.audio && b.duration > 0;
 
+/** Màn logo ở cuối video giữ thêm chừng này giây sau khi đọc xong — khớp `LOGO_HOLD` trong pipeline/timeline.py */
+export const LOGO_HOLD = 1.2;
+
 /** Các phần phát lần lượt — khớp `timeline_parts` trong pipeline/timeline.py */
 export function timelineParts(timeline: Timeline): TimelinePart[] {
   const parts: TimelinePart[] = [];
   if (hasVoice(timeline.intro)) parts.push({ kind: "intro", id: "intro", duration: timeline.intro.duration, bumper: timeline.intro });
   for (const s of timeline.segments) parts.push({ kind: "segment", id: s.id, duration: s.duration, segment: s });
-  if (hasVoice(timeline.outro)) parts.push({ kind: "outro", id: "outro", duration: timeline.outro.duration, bumper: timeline.outro });
+  if (hasVoice(timeline.outro)) {
+    const hold = timeline.outro.display === "logo" ? LOGO_HOLD : 0;
+    parts.push({ kind: "outro", id: "outro", duration: timeline.outro.duration + hold, bumper: timeline.outro });
+  }
   return parts;
 }
 

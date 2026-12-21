@@ -10,7 +10,9 @@
     "app": "node scripts/sync-public.js && vite",
     "app:build": "vite build",
     "server": "cd .. && python -m pipeline.server",
+    "server:dev": "cd .. && python -m pipeline.server --reload",
     "dev": "node scripts/dev.js app",
+    "dev:reload": "node scripts/dev.js app --reload",
     "dev:studio": "node scripts/dev.js studio",
     "dev:all": "node scripts/dev.js all",
     "typecheck": "tsc"

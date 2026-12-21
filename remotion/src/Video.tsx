@@ -13,6 +13,7 @@ import { ChatReveal } from "./components/ChatReveal";
 import { CHAT_CARD, MIN_MEME_SPACE, chatAnimOf, chatCardAt, chatGroups, type ChatGroup } from "./chatLayout";
 import { ThreadStack } from "./components/ThreadStack";
 import { threadGroups } from "./threadLayout";
+import { BrandWatermark } from "./components/BrandLogo";
 import { Bumper } from "./components/Bumper";
 import { Captions } from "./components/Captions";
 import { MemeOverlay } from "./components/MemeOverlay";
@@ -137,10 +138,17 @@ export const Video: React.FC<VideoProps> = ({ timeline, anonymize }) => {
   // Hạ nhạc nền (mặc định còn 40%) khi đang trong khoảng có giọng — kể cả intro/outro
   const inVoice = parts.some((p, i) => {
     const start = starts[i] ?? 0;
-    return tSec >= start && tSec < start + p.duration;
+    // Bumper: chỉ tính lúc đang đọc, đoạn giữ màn logo (LOGO_HOLD) thì nhạc lên lại
+    return tSec >= start && tSec < start + (p.kind === "segment" ? p.duration : p.bumper.duration);
   });
   const duck = timeline.music?.duck ?? DEFAULT_DUCK;
   const musicVolume = (timeline.music?.volume ?? 0.3) * (inVoice ? duck : 1);
+
+  // Logo nhỏ ẩn khi đang ở màn logo (intro/outro display "logo") để không có hai logo
+  const onBrandCard = parts.some((p, i) => {
+    const start = starts[i] ?? 0;
+    return p.kind !== "segment" && p.bumper.display === "logo" && tSec >= start && tSec < start + p.duration;
+  });
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#000" }}>
@@ -220,6 +228,8 @@ export const Video: React.FC<VideoProps> = ({ timeline, anonymize }) => {
           </Sequence>
         );
       })}
+
+      {look.logo && !onBrandCard ? <BrandWatermark /> : null}
 
       {/* SFX nằm ngoài Sequence của đoạn: phát hết độ dài thật của file, kể cả khi tràn sang đoạn sau */}
       {parts.map((part, i) => {

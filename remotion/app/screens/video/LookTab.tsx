@@ -83,6 +83,10 @@ export const LookTab: React.FC<Props> = ({ look, onLook, anonymize, onAnonymize 
       <Switch on={look.chat_caption ?? false} label="Phụ đề cho ảnh chat" onChange={(on) => onLook({ chat_caption: on })} />
       <span><strong>Phụ đề cho ảnh chat</strong> <span className="muted">— mặc định tắt vì chữ đã nằm trên ảnh</span></span>
     </div>
+    <div className="row-inline">
+      <Switch on={look.logo ?? false} label="Logo kênh trên video" onChange={(on) => onLook({ logo: on })} />
+      <span><strong>Logo kênh trên video</strong> <span className="muted">— tách cà phê eachstory, giữa đỉnh khung</span></span>
+    </div>
     <div className="wide">
       <div className="row-inline">
         <Switch on={anonymize} label="Ẩn tên tác giả" onChange={onAnonymize} />

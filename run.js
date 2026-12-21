@@ -6,6 +6,7 @@
  *   node run.js app          → API + app cấu hình
  *   node run.js studio       → API + Remotion Studio
  *   node run.js --setup      → cài phần còn thiếu (pip, Chromium cho Playwright, npm) rồi chạy
+ *   node run.js --reload     → như trên, sửa code Python (pipeline/) thì API tự khởi động lại; ghép được với app|studio
  *   node run.js --check      → chỉ kiểm tra, không chạy
  *
  * Ctrl+C dừng tất cả. Đổi Python bằng biến PYTHON (mặc định: python trên Windows, python3 nơi khác).
@@ -25,8 +26,8 @@ const NPM = isWin ? "npm.cmd" : "npm";
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith("--")));
 const target = args.find((a) => !a.startsWith("--")) || "all";
-const USAGE = "Dùng: node run.js [all|app|studio] [--setup] [--check]";
-if (!["all", "app", "studio"].includes(target) || [...flags].some((f) => !["--setup", "--check", "--help"].includes(f))) {
+const USAGE = "Dùng: node run.js [all|app|studio] [--setup] [--check] [--reload]";
+if (!["all", "app", "studio"].includes(target) || [...flags].some((f) => !["--setup", "--check", "--reload", "--help"].includes(f))) {
   console.error(`Tham số không hợp lệ: ${args.join(" ")}
 ${USAGE}`);
   process.exit(1);
@@ -204,7 +205,7 @@ function portBusy(port) {
   console.log(`\nKhởi động (${target}) — Ctrl+C để dừng tất cả:\n${urls.join("\n")}\n`);
 
   // dev.js lo sync-public, gắn tiền tố log và dừng cả cây tiến trình
-  const child = spawn(process.execPath, [path.join(REMOTION, "scripts", "dev.js"), target], {
+  const child = spawn(process.execPath, [path.join(REMOTION, "scripts", "dev.js"), target, ...(flags.has("--reload") ? ["--reload"] : [])], {
     cwd: REMOTION,
     stdio: "inherit",
     env: { ...process.env, PYTHON },

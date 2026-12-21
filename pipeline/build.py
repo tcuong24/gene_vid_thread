@@ -67,6 +67,7 @@ from pipeline.timeline import (  # noqa: E402
 from pipeline.tts import (  # noqa: E402
     DEFAULT_COMMENT_VOICE,
     DEFAULT_POST_VOICE,
+    align_words,
     require_ffmpeg,
     fallback_word_timings,
     probe_duration,
@@ -562,7 +563,7 @@ def _build(
         synthesize_many(
             [
                 {"id": x["id"], "kind": x["kind"], **(
-                    {"text": overrides[x["id"]].text, "voice": overrides[x["id"]].voice}
+                    {"text": overrides[x["id"]].speech or overrides[x["id"]].text, "voice": overrides[x["id"]].voice}
                     if x["id"] in overrides else {"text": x["text"]}
                 )}
                 for x in tts_items if x["text"].strip()
@@ -590,15 +591,20 @@ def _build(
     segments_data = []
     for item in tts_items:
         r = by_id[item["id"]]
+        # Chữ hiện = lời sửa (hoặc text gốc); giọng có thể đọc lời riêng (`speech`)
+        ov = overrides.get(item["id"]) if item["text"].strip() else None
+        shown = ov.text if ov is not None else r["text"]
+        speech = ov.speech if ov is not None else None
         segments_data.append(
             {
                 "id": item["id"],
                 "kind": item["kind"],
                 "author": item["author"],
-                "text": r["text"],
+                "text": shown,
+                "speech": speech,
                 "audio": f"projects/{project_name}/audio/{item['id']}.mp3",
                 "duration": r["duration"],
-                "words": r["words"],
+                "words": align_words(shown, speech, r["words"]),
                 "voice": r["voice"],
                 "override": overrides.get(item["id"]),
                 "likes": item.get("likes"),

@@ -43,6 +43,7 @@ class SegmentOverride(BaseModel):
     text: str
     voice: str
     source: str
+    speech: str | None = None  # lời đọc riêng cho TTS, khác chữ trên video; None → đọc `text`
 
 
 class ChatRef(BaseModel):
@@ -65,6 +66,13 @@ class ImageRef(BaseModel):
     height: int
 
 
+def clean_speech(text: str, speech: str | None) -> str | None:
+    """Lời đọc riêng: rỗng hoặc trùng chữ hiện (không kể khoảng trắng) → None. Còn lại giữ nguyên chữ người dùng gõ."""
+    if speech is None or not speech.strip() or speech.split() == text.split():
+        return None
+    return speech.strip()
+
+
 def part_id(n: int) -> str:
     """Id đoạn của phần thứ n trong chuỗi bài: phần 1 = seg_00, phần n ≥ 2 = part_NN (ổn định, không theo vị trí)."""
     return "seg_00" if n == 1 else f"part_{n:02d}"
@@ -83,6 +91,7 @@ class Segment(BaseModel):
     sfx: SfxRef | None = None
     voice: str | None = None  # giọng đã dùng tạo audio (build/resynth ghi)
     override: SegmentOverride | None = None
+    speech: str | None = None  # lời ĐANG có audio khi khác `text` (chữ hiện trên video); None → đọc đúng `text`
     likes: int | None = None  # lượt thích từ input (hiện trên card kiểu Threads); timeline cũ thiếu → không hiện số
     chat: ChatRef | None = None  # chỉ có khi kind == "chat"
     part: int | None = None  # kind "post": số phần trong chuỗi (1 = seg_00); timeline cũ thiếu
@@ -114,6 +123,7 @@ class Style(BaseModel):
     chat_head: bool | None = None  # giữ thanh tên người chat ở đầu ảnh; None → true
     chat_caption: bool | None = None  # phụ đề cho đoạn chat; None → false
     post_reveal: Literal["sentence", "off"] | None = None  # bài hiện dần theo câu; None → "sentence"
+    logo: bool | None = None  # logo kênh ở giữa đỉnh khung suốt video; None → false
 
 
 class Bumper(BaseModel):
@@ -121,7 +131,8 @@ class Bumper(BaseModel):
 
     text: str
     voice: str
-    display: Literal["big", "voice"] = "big"
+    display: Literal["big", "voice", "logo"] = "big"  # "logo" = màn logo kênh + câu đang đọc
+    speech: str | None = None  # lời đọc riêng, khác chữ hiện; None → đọc `text`
     audio: str = ""
     duration: float = 0.0
     words: list[Word] = Field(default_factory=list)
@@ -282,6 +293,7 @@ def build_timeline_from_tts(
                 words=[Word(**w) for w in item.get("words", [])],
                 voice=item.get("voice"),
                 override=item.get("override"),
+                speech=item.get("speech"),
                 likes=item.get("likes"),
                 part=item.get("part"),
                 images=[ImageRef(**i) for i in item.get("images") or []],
@@ -324,17 +336,19 @@ class SpeechText(BaseModel):
 
     text: str
     voice: str
-    display: Literal["big", "voice"] = "big"  # chỉ dùng cho intro/outro
+    speech: str | None = None  # lời đọc riêng (chỉnh tay cho TTS); None / rỗng → đọc `text`
+    display: Literal["big", "voice", "logo"] = "big"  # chỉ dùng cho intro/outro
 
 
 def _apply_bumper(old: Bumper | None, new: SpeechText | None) -> Bumper | None:
     if new is None or not new.text.strip():
         return None
     text = new.text.strip()
-    if old is not None and old.text == text and old.voice == new.voice:
+    speech = clean_speech(text, new.speech)
+    if old is not None and (old.text, old.speech, old.voice) == (text, speech, new.voice):
         # Chỉ đổi cách hiển thị → giữ audio đã tạo
         return old.model_copy(update={"display": new.display})
-    return Bumper(text=text, voice=new.voice, display=new.display)
+    return Bumper(text=text, speech=speech, voice=new.voice, display=new.display)
 
 
 def update_timeline_settings(
@@ -382,11 +396,12 @@ def update_timeline_settings(
                 seg.override = None
                 continue
             text = o.text.strip()
-            if seg.override is None and text == seg.text and o.voice == seg.voice:
+            speech = clean_speech(text, o.speech)
+            if seg.override is None and (text, speech, o.voice) == (seg.text, seg.speech, seg.voice):
                 continue  # không đổi gì
             # source = text gốc từ input: giữ source cũ nếu đã có override (seg.text có thể đã là lời sửa)
             source = seg.override.source if seg.override is not None else seg.text
-            seg.override = SegmentOverride(text=text, voice=o.voice, source=source)
+            seg.override = SegmentOverride(text=text, voice=o.voice, source=source, speech=speech)
     if intro is not _UNSET:
         timeline.intro = _apply_bumper(timeline.intro, intro)  # type: ignore[arg-type]
     if outro is not _UNSET:
@@ -396,16 +411,21 @@ def update_timeline_settings(
 
 
 def stale_parts(timeline: Timeline) -> list[str]:
-    """Id cần tạo giọng: segment chưa có audio (khung nháp) hoặc override khác text/voice; intro/outro chưa có audio."""
+    """Id cần tạo giọng: segment chưa có audio (khung nháp) hoặc override khác text/speech/voice; intro/outro chưa có audio."""
     out: list[str] = []
     if timeline.intro is not None and (not timeline.intro.audio or timeline.intro.duration <= 0):
         out.append("intro")
     for s in timeline.segments:
-        if not s.audio or (s.override is not None and (s.override.text != s.text or s.override.voice != s.voice)):
+        ov = s.override
+        if not s.audio or (ov is not None and (ov.text, ov.speech, ov.voice) != (s.text, s.speech, s.voice)):
             out.append(s.id)
     if timeline.outro is not None and (not timeline.outro.audio or timeline.outro.duration <= 0):
         out.append("outro")
     return out
+
+
+# Màn logo ở cuối video giữ thêm chừng này giây sau khi đọc xong (khớp LOGO_HOLD trong remotion/src/types.ts)
+LOGO_HOLD = 1.2
 
 
 def timeline_parts(timeline: Timeline) -> list[tuple[str, float]]:
@@ -418,7 +438,8 @@ def timeline_parts(timeline: Timeline) -> list[tuple[str, float]]:
         parts.append(("intro", timeline.intro.duration))
     parts.extend((s.id, s.duration) for s in timeline.segments)
     if timeline.outro is not None and timeline.outro.audio and timeline.outro.duration > 0:
-        parts.append(("outro", timeline.outro.duration))
+        hold = LOGO_HOLD if timeline.outro.display == "logo" else 0.0
+        parts.append(("outro", timeline.outro.duration + hold))
     return parts
 
 
@@ -480,6 +501,13 @@ if __name__ == "__main__":
     )
     assert abs(total_duration(sample) - (2.0 + sample.gap)) < 1e-9, total_duration(sample)
     assert stale_parts(sample) == ["outro"], stale_parts(sample)
+    # Lời đọc riêng: chỉ bỏ khoảng trắng thừa, rỗng / trùng chữ hiện → None
+    assert clean_speech("ko đc\nđâu", " ko đc đâu ") is None and clean_speech("a", "  ") is None
+    assert clean_speech("ko đc", "không được") == "không được"
+    # Outro màn logo giữ thêm LOGO_HOLD; kiểu khác thì không
+    for display, hold in (("big", 0.0), ("logo", LOGO_HOLD)):
+        end = sample.model_copy(update={"outro": Bumper(text="bye", voice="v", display=display, audio="o.mp3", duration=2.0)})
+        assert abs(total_duration(end) - (4.0 + hold + 2 * sample.gap)) < 1e-9, (display, total_duration(end))
     # Ảnh chat: chat_gap giữa 2 tin cùng ảnh, gap cho mọi cặp khác
     seg = lambda i, d: Segment(id=i, kind="post" if i == "seg_00" else "comment", author="a", text="x",  # noqa: E731
                                audio="a.mp3", duration=d)
@@ -510,6 +538,7 @@ if __name__ == "__main__":
     old = Segment.model_validate({"id": "seg_00", "kind": "post", "author": "a", "text": "x", "audio": "", "duration": 1})
     assert old.images == [] and old.part is None and Style().post_reveal is None
     assert Style(post_reveal="off").post_reveal == "off"
+    assert Style().logo is None and Bumper(text="x", voice="v", display="logo").display == "logo"
     inp = InputData.model_validate({"post": {"author": "a", "text": "t"}, "comments": []})
     assert inp.thread == [] and inp.post.images == []
     inp2 = InputData.model_validate({"post": {"author": "a", "text": "t", "images": [{"file": "f.jpg", "width": 1,

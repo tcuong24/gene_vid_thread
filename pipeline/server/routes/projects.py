@@ -233,6 +233,8 @@ def _parse_speech(v: Any, what: str) -> SpeechText | None:
         raise ApiError(HTTPStatus.BAD_REQUEST, f"{what}.voice không hợp lệ: {sp.voice!r}")
     if len(sp.text) > MAX_SPEECH_CHARS:
         raise ApiError(HTTPStatus.BAD_REQUEST, f"{what}.text dài quá {MAX_SPEECH_CHARS} ký tự")
+    if len(sp.speech or "") > MAX_SPEECH_CHARS:
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"{what}.speech dài quá {MAX_SPEECH_CHARS} ký tự")
     return sp
 
 
@@ -293,7 +295,8 @@ def save_timeline_settings(project: str, body: dict[str, Any]) -> dict[str, Any]
     """PUT /api/projects/<p>/timeline — chỉ các khoá có trong body được đổi.
 
     Khoá: bg, music {file, volume, duck?}, gap, style, media {seg: {memes[], sfx}} (body cũ {meme} vẫn nhận),
-    overrides {seg: {text, voice} | null}, intro / outro {text, voice, display} | null.
+    overrides {seg: {text, speech?, voice} | null}, intro / outro {text, speech?, voice, display} | null
+    (speech = lời đọc riêng cho TTS, null / rỗng → đọc text).
     Trả {timeline, stale}: stale = phần cần "Tạo giọng" (POST .../tts).
     """
     path = project_dir(project) / "timeline.json"

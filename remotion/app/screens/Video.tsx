@@ -15,13 +15,14 @@ import {
 import type { AssetLists, ChatImage, JobInfo, ProjectInfo } from "../api/types";
 import { DEFAULT_STYLE, partStarts, timelineParts, totalDurationSeconds, type Bumper, type Segment, type Style, type Timeline } from "../../src/types";
 import { AudioTab } from "./video/AudioTab";
-import { diffSettings, fmt, isEmpty, staleParts } from "./video/draft";
+import { cleanSpeech, diffSettings, fmt, isEmpty, staleParts } from "./video/draft";
 import { IntroTab } from "./video/IntroTab";
 import { MediaBin } from "./video/MediaBin";
 import { LookTab } from "./video/LookTab";
 import { PreviewPlayer } from "./video/PreviewPlayer";
 import { SegmentsTab, type ChatActions } from "./video/SegmentsTab";
 import { TimelineTracks } from "./video/TimelineTracks";
+import { Rail, usePanels } from "./video/panels";
 
 const MAX_LOG = 400;
 
@@ -45,7 +46,10 @@ const JOB_LABEL: Record<string, string> = {
 /** Intro/outro nháp gõ lại đúng như bản đã lưu → lấy lại bản đã lưu (còn audio) */
 function restoreBumper(saved: Bumper | null | undefined, next: Bumper | null | undefined): Bumper | null {
   if (!next) return null;
-  if (saved && saved.text === next.text.trim() && saved.voice === next.voice) return { ...saved, display: next.display };
+  const sameSpeech = saved && cleanSpeech(saved.text, saved.speech) === cleanSpeech(next.text, next.speech);
+  if (saved && saved.text === next.text.trim() && sameSpeech && saved.voice === next.voice) {
+    return { ...saved, speech: next.speech, display: next.display };
+  }
   return next;
 }
 
@@ -67,6 +71,7 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
   const [progress, setProgress] = useState(0);
   const [binOpen, setBinOpen] = useState(false); // ngăn Kho khi màn hẹp (≤1400px)
   const [logOpen, setLogOpen] = useState(false); // ngăn log trượt lên trên timeline
+  const { folded, fold, gridVars } = usePanels(logOpen);
   const stopStream = useRef<(() => void) | null>(null);
   const logRef = useRef<HTMLOListElement>(null);
   const playerRef = useRef<PlayerRef>(null);
@@ -229,7 +234,7 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
         append(`Đã lưu: ${Object.keys(changes).join(", ")}.${res.stale.length ? ` Cần tạo giọng: ${res.stale.join(", ")}.` : ""}`);
       }
       if (saveDefault) {
-        const sp = (b?: Bumper | null) => (b ? { text: b.text, voice: b.voice, display: b.display } : null);
+        const sp = (b?: Bumper | null) => (b ? { text: b.text, speech: cleanSpeech(b.text, b.speech), voice: b.voice, display: b.display } : null);
         await saveTemplate({
           bg: draft.bg.endsWith(".gitkeep") ? null : draft.bg,
           music: draft.music ?? null,
@@ -323,6 +328,7 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
       return;
     }
     const start = partStarts(draft)[i] ?? 0;
+    fold("player", false); // đang thu gọn thì mở ra để vừa nghe vừa xem
     playerRef.current?.seekTo(Math.round(start * (draft.fps || 30)));
     playerRef.current?.play();
   };
@@ -364,7 +370,7 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
   };
 
   return (
-    <div className="screen video">
+    <div className="screen video" style={gridVars}>
       <div className="crumb">
         <button type="button" className="link" onClick={() => go("#/library")}>← Kho bài</button>
         <span aria-hidden="true">/</span>
@@ -409,11 +415,15 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
         </button>
       </div>
 
-      <section className={`card bin ${binOpen ? "open" : ""}`} aria-labelledby="bin">
-        <MediaBin assets={assets} busy={locked || !info?.has_timeline} onClose={() => setBinOpen(false)} onChatFile={(f) => chatActions.upload(f, "end")} />
+      <section className={`card bin ${binOpen ? "open" : ""} ${folded.bin ? "folded" : ""}`} aria-labelledby="bin">
+        <Rail label="Kho meme & SFX" onOpen={() => fold("bin", false)} />
+        <MediaBin assets={assets} busy={locked || !info?.has_timeline} onClose={() => setBinOpen(false)} onFold={() => fold("bin", true)} onChatFile={(f) => chatActions.upload(f, "end")} />
       </section>
 
-      <section className="card phone-wrap" aria-label="Xem trước">
+      <section className={`card phone-wrap ${folded.player ? "folded" : ""}`} aria-label="Xem trước">
+        <Rail label="Xem trước" onOpen={() => fold("player", false)} />
+        <button type="button" className="icon fold fold-corner" aria-label="Thu gọn Xem trước" title="Thu gọn Xem trước"
+          onClick={() => { playerRef.current?.pause(); fold("player", true); }}>◂</button>
         <button type="button" className="pill sm bin-toggle" aria-expanded={binOpen} onClick={() => setBinOpen((o) => !o)}>Kho meme &amp; SFX</button>
         <div className="player-stage">
           <PreviewPlayer ref={playerRef} project={project} timeline={draft} anonymize={anon} />
@@ -424,13 +434,15 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
         </div>
       </section>
 
-      <section className="card config" aria-label="Tuỳ chỉnh">
+      <section className={`card config ${folded.config ? "folded" : ""}`} aria-label="Tuỳ chỉnh">
+        <Rail label="Tuỳ chỉnh" onOpen={() => fold("config", false)} />
         <div className="tabs" role="tablist" aria-label="Nhóm tuỳ chỉnh">
           {TABS.map((t) => (
             <button key={t.value} type="button" role="tab" aria-selected={tab === t.value} className={`chip ${tab === t.value ? "on" : ""}`} onClick={() => setTab(t.value)}>
               {t.label}
             </button>
           ))}
+          <button type="button" className="icon fold" aria-label="Thu gọn Tuỳ chỉnh" title="Thu gọn Tuỳ chỉnh" onClick={() => fold("config", true)}>▸</button>
         </div>
         <div className="config-body">
           {!draft && <p className="pad muted">Chưa có timeline — bấm Build để tạo giọng.</p>}
@@ -446,8 +458,9 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
         </div>
       </section>
 
-      <div className="tl-slot">
-        {draft ? <TimelineTracks draft={draft} busy={locked} onSegment={onSegment} log={append} /> : <section className="card timeline" />}
+      <div className={`tl-slot ${folded.timeline && !logOpen ? "folded" : ""}`}>
+        <Rail label="Timeline" flat onOpen={() => fold("timeline", false)} />
+        {draft ? <TimelineTracks draft={draft} busy={locked} onSegment={onSegment} log={append} onFold={() => fold("timeline", true)} /> : <section className="card timeline" />}
 
         {logOpen && (
           <section className="card job-dock" aria-labelledby="dock">

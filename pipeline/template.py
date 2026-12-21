@@ -44,5 +44,5 @@ def apply_template(timeline: Timeline, log=print) -> bool:
     timeline.style = tpl.style
     for name in ("intro", "outro"):
         b = getattr(tpl, name)
-        setattr(timeline, name, Bumper(text=b.text, voice=b.voice, display=b.display) if b else None)
+        setattr(timeline, name, Bumper(text=b.text, speech=b.speech, voice=b.voice, display=b.display) if b else None)
     return True

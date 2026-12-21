@@ -1,7 +1,9 @@
 """Tạo giọng cho từng phần của timeline đã có: lời/giọng sửa tay (override) + intro/outro.
 
+TTS nhận đúng nguyên văn lời đọc người dùng gõ (`speech`, không có thì `text`) — không tự đổi viết tắt/ký tự.
+
 Dùng chung cho `build.py` (intro/outro sau merge) và `resynth.py` (nút "Tạo giọng" ở app).
-Chỉ đổi text/voice/audio/duration/words của phần được làm; meme/sfx/bg/music giữ nguyên.
+Chỉ đổi text/speech/voice/audio/duration/words của phần được làm; meme/sfx/bg/music giữ nguyên.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from typing import Any
 from pipeline import db
 from pipeline.paths import TTS_CACHE_DIR, project_dir
 from pipeline.timeline import Bumper, Segment, Timeline, Word, stale_parts
-from pipeline.tts import DEFAULT_COMMENT_VOICE, DEFAULT_POST_VOICE, cache_key, synthesize_one
+from pipeline.tts import DEFAULT_COMMENT_VOICE, DEFAULT_POST_VOICE, align_words, cache_key, synthesize_one
 
 BUMPER_IDS = ("intro", "outro")
 
@@ -23,11 +25,11 @@ def default_voice(kind: str) -> str:
     return DEFAULT_POST_VOICE if kind == "post" else DEFAULT_COMMENT_VOICE
 
 
-def _wanted(seg: Segment) -> tuple[str, str]:
-    """(text, voice) mà segment nên có: override nếu có, không thì giữ hiện tại."""
+def _wanted(seg: Segment) -> tuple[str, str | None, str]:
+    """(chữ hiện, lời đọc riêng, giọng) mà segment nên có: override nếu có, không thì giữ hiện tại."""
     if seg.override is not None:
-        return seg.override.text, seg.override.voice
-    return seg.text, seg.voice or default_voice(seg.kind)
+        return seg.override.text, seg.override.speech, seg.override.voice
+    return seg.text, seg.speech, seg.voice or default_voice(seg.kind)
 
 
 async def synth_parts(
@@ -55,12 +57,13 @@ async def synth_parts(
             bumper: Bumper | None = getattr(timeline, part_id)
             if bumper is None:
                 raise ValueError(f"Chưa đặt {part_id}")
-            text, voice = bumper.text, bumper.voice
+            shown, speech, voice = bumper.text, bumper.speech, bumper.voice
         else:
             seg = by_id.get(part_id)
             if seg is None:
                 raise ValueError(f"Không có segment {part_id}")
-            text, voice = _wanted(seg)
+            shown, speech, voice = _wanted(seg)
+        text = speech or shown  # lời đưa vào TTS
         if not text.strip():
             raise ValueError(f"{part_id}: lời đọc rỗng")
 
@@ -68,7 +71,7 @@ async def synth_parts(
         out = audio_dir / f"{part_id}.mp3"
         meta = await synthesize_one(text, voice, out, TTS_CACHE_DIR, fresh=fresh)
         audio_rel = f"projects/{project}/audio/{part_id}.mp3"
-        words = [Word(**w) for w in meta["words"]]
+        words = [Word(**w) for w in align_words(shown, speech, meta["words"])]
         if part_id in BUMPER_IDS:
             setattr(
                 timeline,
@@ -78,7 +81,8 @@ async def synth_parts(
                 ),
             )
         else:
-            seg.text = text
+            seg.text = shown
+            seg.speech = speech
             seg.voice = voice
             seg.audio = audio_rel
             seg.duration = meta["duration"]

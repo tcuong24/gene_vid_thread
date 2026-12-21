@@ -36,8 +36,8 @@ export const renderUrl = (project: string, file: string, v?: number): string =>
 
 export const listAssets = (): Promise<AssetLists> => api<AssetLists>("/assets");
 
-/** Lời + giọng người dùng nhập (override segment, intro, outro) */
-export type SpeechText = { text: string; voice: string; display?: "big" | "voice" };
+/** Lời + giọng người dùng nhập (override segment, intro, outro). `text` = chữ trên video; `speech` = lời đọc riêng (null → đọc `text`) */
+export type SpeechText = { text: string; speech?: string | null; voice: string; display?: "big" | "voice" | "logo" };
 
 /** Body PUT timeline — chỉ khoá có mặt mới bị đổi; server không đụng audio/duration/words */
 export type TimelineSettings = {

@@ -30,6 +30,8 @@ ffprobe -version
 node run.js --setup   # lần đầu: kiểm tra + tự cài (pip, Chromium cho Playwright, npm install)
 node run.js           # API :8765 + app cấu hình :5173 + Remotion Studio :3000 — Ctrl+C dừng tất cả
 node run.js app       # chỉ API + app;  node run.js studio  → chỉ API + Studio
+node run.js --reload  # như trên, sửa code Python thì API tự khởi động lại (ghép được: node run.js app --reload)
+cd remotion && npm run dev:reload   # API + app, tự cập nhật khi sửa code, bỏ qua bước kiểm tra môi trường
 node run.js --check   # chỉ kiểm tra môi trường + nâng cấp DB
 ```
 

@@ -3,6 +3,7 @@ import { VOICES } from "../../config";
 import { Field } from "../../ui";
 import type { Bumper, Timeline } from "../../../src/types";
 import { withBumper } from "./draft";
+import { SpeechBox } from "./SpeechBox";
 import { VoicePicker } from "./VoicePicker";
 
 type Props = {
@@ -29,6 +30,7 @@ const BumperField: React.FC<{
 }> = ({ id, label, placeholder, bumper, stale, busy, onSet, onListen, onError }) => {
   const voice = bumper?.voice ?? VOICES[0];
   const display = bumper?.display ?? "big";
+  const speech = bumper?.speech ?? null;
   return (
     <div className="bumper">
       <Field label={label} id={`b-${id}`} wide>
@@ -38,17 +40,22 @@ const BumperField: React.FC<{
           maxLength={600}
           disabled={busy}
           placeholder={placeholder}
-          onChange={(e) => onSet(withBumper(bumper, { text: e.target.value, voice, display }))}
+          onChange={(e) => onSet(withBumper(bumper, { text: e.target.value, speech, voice, display }))}
         />
       </Field>
+      {bumper && (
+        <SpeechBox id={`bs-${id}`} title={label} text={bumper.text} speech={speech} disabled={busy}
+          onChange={(v) => onSet(withBumper(bumper, { text: bumper.text, speech: v, voice, display }))} />
+      )}
       <div className="form-grid two">
         <Field label="Giọng" id={`bv-${id}`}>
           <VoicePicker id={`bv-${id}`} label={`Giọng ${label}`} value={voice} disabled={busy || !bumper} onError={onError}
-            onChange={(v) => onSet(withBumper(bumper, { text: bumper?.text ?? "", voice: v, display }))} />
+            onChange={(v) => onSet(withBumper(bumper, { text: bumper?.text ?? "", speech, voice: v, display }))} />
         </Field>
         <Field label="Hiển thị" id={`bd-${id}`}>
-          <select id={`bd-${id}`} value={display} disabled={busy || !bumper} onChange={(e) => onSet(withBumper(bumper, { text: bumper?.text ?? "", voice, display: e.target.value as Bumper["display"] }))}>
+          <select id={`bd-${id}`} value={display} disabled={busy || !bumper} onChange={(e) => onSet(withBumper(bumper, { text: bumper?.text ?? "", speech, voice, display: e.target.value as Bumper["display"] }))}>
             <option value="big">Chữ lớn giữa màn</option>
+            <option value="logo">Màn logo kênh + câu đọc</option>
             <option value="voice">Chỉ đọc, không chữ</option>
           </select>
         </Field>

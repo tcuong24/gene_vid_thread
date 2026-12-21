@@ -249,7 +249,7 @@
   .timeline { padding: 0; }
   .tl-main { flex: 999 1 600px; min-width: 0; display: flex; flex-direction: column; }
   .bin { padding: 12px; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; }
-  .bin input[type="search"] { height: 32px; }
+  .bin input[type="search"] { height: 32px; flex: 0 0 auto; }
   .bin-memes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .bin-meme { position: relative; aspect-ratio: 1; border-radius: 8px; background: var(--line); overflow: hidden; display: flex; align-items: flex-end; padding: 4px; box-sizing: border-box; font-size: 10.5px; color: #404040; cursor: grab; }
   .bin-meme img, .bin-meme video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -433,8 +433,9 @@
   .screen.video {
     flex: 1 1 auto; min-height: 0;
     display: grid; gap: 12px;
-    grid-template-columns: 320px minmax(0, 1fr) 560px;
-    grid-template-rows: auto minmax(0, 1fr) 240px;
+    /* --w-* / --h-tl do usePanels đặt khi có khung thu gọn (app/screens/video/panels.tsx) */
+    grid-template-columns: var(--w-bin, 320px) var(--w-player, minmax(0, 1fr)) var(--w-config, 560px);
+    grid-template-rows: auto minmax(0, 1fr) var(--h-tl, 240px);
     grid-template-areas: "head head head" "bin player config" "tl tl tl";
   }
   .screen.video > .crumb { grid-area: head; }
@@ -475,13 +476,45 @@
   .voice-demo.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
   .seg-ctrl { flex: 1 1 260px; }
 
+  /* Thu gọn từng khung: chỉ còn một thanh hẹp, bấm vào thanh để mở lại */
+  .rail { display: none; flex-direction: row; white-space: nowrap; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 100%; padding: 8px 0; border: 0; background: transparent; color: var(--soft); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+  .rail:hover { color: var(--accent-ink); background: var(--accent-soft); }
+  .rail.side { writing-mode: vertical-rl; }
+  .rail.flat { border: 1px solid var(--line-soft); border-radius: 12px; background: var(--card); justify-content: flex-start; padding: 0 16px; }
+  .screen.video .folded > .rail { display: flex; }
+  .screen.video > .folded { padding: 0; }
+  .screen.video > .folded > :not(.rail) { display: none; }
+  .icon.fold { flex: 0 0 auto; width: 28px; height: 28px; font-size: 12px; color: var(--soft); }
+  .fold-corner { position: absolute; right: 10px; top: 10px; z-index: 1; }
+  .tabs .fold { margin-left: auto; }
+  .seg-toggle { font-weight: 700; color: var(--ink); text-decoration: none; text-align: left; }
+  .seg-row.folded { flex-wrap: nowrap; padding-top: 8px; padding-bottom: 8px; }
+  .seg-brief { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .seg-fold-all { padding: 4px 16px 0; text-align: right; }
+  .speech-head { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+  .speech-head .tag { color: var(--accent-ink); font-weight: 600; }
+  .seg-row .field textarea, textarea.speech-text { width: 100%; height: auto; padding: 6px 10px; box-sizing: border-box; field-sizing: content; min-height: 52px; max-height: 190px; }
+  .speech-text.own { border-color: var(--accent); background: var(--accent-soft); }
+  /* Màn thấp: dòng gợi ý của timeline không chiếm cả khối */
+  @media (max-height: 820px) {
+    .block-edit.empty { min-height: 0; padding: 4px 12px; margin-top: 6px; }
+    .screen.video > .config:not(.folded) { padding: 4px 8px 8px; gap: 4px; }
+  }
+
   /* ≤1400px: Kho thu thành nút, bấm thì trượt ra đè lên Player */
   @media (max-width: 1400px) {
-    .screen.video { grid-template-columns: minmax(0, 1fr) 520px; grid-template-areas: "head head" "player config" "tl tl"; }
+    .screen.video { grid-template-columns: var(--w-player, minmax(0, 1fr)) var(--w-config, 520px); grid-template-areas: "head head" "player config" "tl tl"; }
     .screen.video > .bin { grid-area: player; justify-self: start; width: 320px; z-index: 5; display: none; box-shadow: 8px 0 24px rgba(0,0,0,.12); }
     .screen.video > .bin.open { display: flex; }
     .bin-close { display: inline-flex; }
     .bin-toggle { display: inline-flex; position: absolute; left: 12px; top: 12px; z-index: 1; }
+  }
+  /* Ở cỡ này Kho là ngăn kéo (nút riêng), bỏ qua trạng thái thu gọn của màn rộng */
+  @media (min-width: 1000px) and (max-width: 1400px) {
+    .bin-head .fold { display: none; }
+    .screen.video > .bin.folded { padding: 12px; }
+    .screen.video > .bin.folded > .rail { display: none; }
+    .screen.video > .bin.open.folded > :not(.rail) { display: flex; }
   }
   /* <1000px: quay về trang cuộn dọc */
   @media (max-width: 999px) {
@@ -491,7 +524,9 @@
     .screen.video > .crumb { flex-wrap: wrap; }
     .screen.video > .tl-slot { order: 4; }
     .bin-close, .bin-toggle { display: none !important; }
-    .screen.video > .tl-slot { min-height: 260px; }
+    .rail.side { writing-mode: horizontal-tb; }
+    .rail { min-height: 40px; }
+    .screen.video > .tl-slot:not(.folded) { min-height: 260px; }
     .player-stage .player-box, .player-stage .player-empty { height: auto !important; width: 100% !important; max-width: 360px; }
     .config-body { overflow: visible; }
   }

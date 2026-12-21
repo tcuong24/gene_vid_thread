@@ -32,19 +32,27 @@ export const segTitle = (t: Timeline, seg: Segment): string => {
   return `Comment ${heads.indexOf(seg) + 1}`;
 };
 
-/** Lời / giọng sẽ dùng cho đoạn (override nếu có) */
-export const wantedSpeech = (seg: Segment): { text: string; voice: string } =>
-  seg.override
-    ? { text: seg.override.text, voice: seg.override.voice }
-    : { text: seg.text, voice: seg.voice ?? defaultVoice(seg.kind) };
+const squash = (s: string) => s.trim().split(/\s+/).join(" ");
 
-/** Đặt lời/giọng mới cho đoạn trong bản nháp. Về đúng như audio hiện có → bỏ override. */
-export function withSpeech(seg: Segment, text: string, voice: string): Segment {
+/** Lời đọc riêng có hiệu lực: rỗng hoặc trùng chữ trên video → null (đọc theo chữ). Khớp `clean_speech` (pipeline/timeline.py) */
+export const cleanSpeech = (text: string, speech?: string | null): string | null =>
+  !speech || !speech.trim() || squash(speech) === squash(text) ? null : speech.trim();
+
+/** Chữ trên video / lời đọc riêng / giọng sẽ dùng cho đoạn (override nếu có). `speech` giữ nguyên chữ đang gõ (có thể rỗng). */
+export const wantedSpeech = (seg: Segment): { text: string; speech: string | null; voice: string } =>
+  seg.override
+    ? { text: seg.override.text, speech: seg.override.speech ?? null, voice: seg.override.voice }
+    : { text: seg.text, speech: seg.speech ?? null, voice: seg.voice ?? defaultVoice(seg.kind) };
+
+/** Đổi chữ trên video / lời đọc riêng / giọng của đoạn trong bản nháp. Về đúng như audio hiện có → bỏ override.
+ *  Đoạn đang có lời đọc riêng thì luôn giữ override: build lại đọc lời sửa từ đó. */
+export function withSpeech(seg: Segment, patch: { text?: string; speech?: string | null; voice?: string }): Segment {
+  const { text, speech, voice } = { ...wantedSpeech(seg), ...patch };
   const current = seg.voice ?? defaultVoice(seg.kind);
-  if (text === seg.text && voice === current && (!seg.override || seg.override.source === seg.text)) {
+  if (text === seg.text && speech === null && !seg.speech && voice === current && (!seg.override || seg.override.source === seg.text)) {
     return { ...seg, override: null };
   }
-  return { ...seg, override: { text, voice, source: seg.override?.source ?? seg.text } };
+  return { ...seg, override: { text, voice, source: seg.override?.source ?? seg.text, speech } };
 }
 
 /** Khớp `stale_parts` (pipeline/timeline.py), tính trên bản nháp */
@@ -53,7 +61,8 @@ export function staleParts(t: Timeline): string[] {
   const noVoice = (b?: Bumper | null) => !!b && (!b.audio || b.duration <= 0);
   if (noVoice(t.intro)) out.push("intro");
   for (const s of t.segments) {
-    if (!s.audio || (s.override && (s.override.text !== s.text || s.override.voice !== s.voice))) out.push(s.id);
+    const ov = s.override;
+    if (!s.audio || (ov && (ov.text !== s.text || cleanSpeech(ov.text, ov.speech) !== (s.speech ?? null) || ov.voice !== s.voice))) out.push(s.id);
   }
   if (noVoice(t.outro)) out.push("outro");
   return out;
@@ -63,12 +72,17 @@ export function staleParts(t: Timeline): string[] {
 export function withBumper(prev: Bumper | null | undefined, sp: SpeechText | null): Bumper | null {
   if (!sp || !sp.text.trim()) return null;
   const display = sp.display ?? prev?.display ?? "big";
-  if (prev && prev.text === sp.text.trim() && prev.voice === sp.voice) return { ...prev, display };
-  return { text: sp.text, voice: sp.voice, display, audio: "", duration: 0, words: [] };
+  const speech = sp.speech ?? null;
+  const sameSpeech = prev && cleanSpeech(prev.text, prev.speech) === cleanSpeech(sp.text, speech);
+  if (prev && prev.text === sp.text.trim() && sameSpeech && prev.voice === sp.voice) return { ...prev, speech, display };
+  return { text: sp.text, speech, voice: sp.voice, display, audio: "", duration: 0, words: [] };
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-const speech = (b?: Bumper | null): SpeechText | null => (b ? { text: b.text.trim(), voice: b.voice, display: b.display } : null);
+const speech = (b?: Bumper | null): SpeechText | null =>
+  b ? { text: b.text.trim(), speech: cleanSpeech(b.text, b.speech), voice: b.voice, display: b.display } : null;
+const override = (s: Segment): SpeechText | null =>
+  s.override ? { text: s.override.text, speech: cleanSpeech(s.override.text, s.override.speech), voice: s.override.voice } : null;
 
 /** Phần khác giữa bản nháp và bản đã lưu → body PUT /timeline. Rỗng = không có gì để lưu. */
 export function diffSettings(saved: Timeline, draft: Timeline): TimelineSettings {
@@ -84,8 +98,8 @@ export function diffSettings(saved: Timeline, draft: Timeline): TimelineSettings
     if (!same(segmentMemes(s), segmentMemes(old)) || !same(s.sfx, old.sfx)) {
       (body.media ??= {})[s.id] = { memes: segmentMemes(s), sfx: s.sfx ?? null };
     }
-    if (!same(s.override, old.override)) {
-      (body.overrides ??= {})[s.id] = s.override ? { text: s.override.text, voice: s.override.voice } : null;
+    if (!same(override(s), override(old))) {
+      (body.overrides ??= {})[s.id] = override(s);
     }
   }
   if (!same(speech(draft.intro), speech(saved.intro))) body.intro = speech(draft.intro);

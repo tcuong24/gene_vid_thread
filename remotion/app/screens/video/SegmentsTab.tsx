@@ -4,6 +4,7 @@ import type { ChatImage } from "../../api/types";
 import type { Segment, Timeline } from "../../../src/types";
 import { ChatGroupPanel } from "./ChatGroupPanel";
 import { segTitle, wantedSpeech, withSpeech } from "./draft";
+import { SpeechBox } from "./SpeechBox";
 import { VoicePicker } from "./VoicePicker";
 
 /** Thao tác ảnh chat từ tab Đoạn & giọng (Video.tsx lưu bản nháp trước rồi gọi API) */
@@ -57,7 +58,16 @@ const firstImage = (dt: DataTransfer): File | null =>
 export const SegmentsTab: React.FC<Props> = ({ draft, chats, stale, busy, onSegment, onListen, onRegenerate, onError, chat }) => {
   const [dragging, setDragging] = useState(false);
   const [over, setOver] = useState<string | null>(null);
+  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set()); // đoạn đang thu gọn (chỉ hiện một dòng)
   const items = buildItems(draft, chats);
+  const foldable = draft.segments.filter((s) => s.kind !== "chat").map((s) => s.id);
+  const allClosed = foldable.length > 0 && foldable.every((id) => closed.has(id));
+  const toggle = (id: string) =>
+    setClosed((c) => {
+      const next = new Set(c);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
 
   /** Vùng thả ảnh: chèn nhóm ảnh chat sau đoạn `after` ("start" = đầu video) */
@@ -124,23 +134,30 @@ export const SegmentsTab: React.FC<Props> = ({ draft, chats, stale, busy, onSegm
     const title = segTitle(draft, s);
     const want = wantedSpeech(s);
     const isStale = stale.includes(s.id);
+    const isClosed = closed.has(s.id);
     out.push(
-      <li key={s.id} className={`seg-row ${s.kind === "post" || s.reply_to ? "in-group" : ""}`}>
+      <li key={s.id} className={`seg-row ${s.kind === "post" || s.reply_to ? "in-group" : ""} ${isClosed ? "folded" : ""}`}>
         <div className="col seg-name">
-          <span className="strong">{title}</span>
+          <button type="button" className="link seg-toggle" aria-expanded={!isClosed} onClick={() => toggle(s.id)}>
+            {isClosed ? "▸" : "▾"} {title}
+          </button>
           <span className="sub">@{s.author}</span>
           {isStale && <span className="stale-tag" title="Chưa có giọng, hoặc lời / giọng đã đổi — bấm Tạo giọng để áp dụng">cần tạo giọng</span>}
         </div>
+        {isClosed && <span className="seg-brief muted small">{want.text}</span>}
+        {!isClosed && (<>
         <div className="field grow">
-          <label className="sr-only" htmlFor={`t-${s.id}`}>Lời đọc {title}</label>
+          <label className="small muted" htmlFor={`t-${s.id}`}>Chữ trên video<span className="sr-only"> {title}</span></label>
           <textarea
             id={`t-${s.id}`}
             rows={2}
             maxLength={600}
             value={want.text}
             disabled={busy}
-            onChange={(e) => onSegment(withSpeech(s, e.target.value, want.voice))}
+            onChange={(e) => onSegment(withSpeech(s, { text: e.target.value }))}
           />
+          <SpeechBox id={`sp-${s.id}`} title={title} text={want.text} speech={want.speech} disabled={busy}
+            onChange={(speech) => onSegment(withSpeech(s, { speech }))} />
           {s.images && s.images.length > 0 && (
             <div className="seg-images" aria-label={`Ảnh của ${title}`}>
               {s.images.map((im) => (
@@ -150,7 +167,7 @@ export const SegmentsTab: React.FC<Props> = ({ draft, chats, stale, busy, onSegm
           )}
         </div>
         <div className="seg-ctrl">
-          <VoicePicker label={`Giọng đọc ${title}`} value={want.voice} disabled={busy} onChange={(v) => onSegment(withSpeech(s, want.text, v))} onError={onError} />
+          <VoicePicker label={`Giọng đọc ${title}`} value={want.voice} disabled={busy} onChange={(v) => onSegment(withSpeech(s, { voice: v }))} onError={onError} />
           <button type="button" className="icon" aria-label={`Nghe ${title}`} title="Phát đoạn này trên Player (giọng đã tạo)" onClick={() => onListen(s.id)}>▶</button>
           <button
             type="button"
@@ -162,6 +179,7 @@ export const SegmentsTab: React.FC<Props> = ({ draft, chats, stale, busy, onSegm
             {isStale ? "Tạo giọng" : "Tạo lại giọng"}
           </button>
         </div>
+        </>)}
       </li>,
     );
     if (s.kind === "post") {
@@ -182,6 +200,13 @@ export const SegmentsTab: React.FC<Props> = ({ draft, chats, stale, busy, onSegm
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) { setDragging(false); setOver(null); } }}
       onDrop={() => { setDragging(false); setOver(null); }}
     >
+      {foldable.length > 1 && (
+        <li className="seg-fold-all">
+          <button type="button" className="link small" onClick={() => setClosed(new Set(allClosed ? [] : foldable))}>
+            {allClosed ? "Mở tất cả đoạn" : "Thu gọn tất cả đoạn"}
+          </button>
+        </li>
+      )}
       {out}
     </ul>
   );

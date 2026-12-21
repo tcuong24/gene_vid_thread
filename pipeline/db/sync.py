@@ -129,7 +129,7 @@ def sync_timeline(conn: sqlite3.Connection, project: str) -> dict[str, int]:
             )
     for s in tl.segments:
         tts = conn.execute(
-            "SELECT key FROM tts_cache WHERE text = ? ORDER BY last_used_at DESC LIMIT 1", (s.text,)
+            "SELECT key FROM tts_cache WHERE text = ? ORDER BY last_used_at DESC LIMIT 1", (s.speech or s.text,)
         ).fetchone()
         conn.execute(
             """INSERT INTO segments

@@ -7,10 +7,10 @@ export const DRAG_MIME = "application/x-threads-asset";
 export type MediaKind = "meme" | "sfx";
 export type DragAsset = { kind: MediaKind; path: string };
 
-type Props = { assets: AssetLists; busy: boolean; onClose?: () => void; onChatFile?: (file: File) => void };
+type Props = { assets: AssetLists; busy: boolean; onClose?: () => void; onFold: () => void; onChatFile?: (file: File) => void };
 
 /** Kho meme & SFX (cột trái màn Cấu hình video): kéo thả vào track Meme / SFX ở timeline */
-export const MediaBin: React.FC<Props> = ({ assets, busy, onClose, onChatFile }) => {
+export const MediaBin: React.FC<Props> = ({ assets, busy, onClose, onFold, onChatFile }) => {
   const [query, setQuery] = useState("");
   const [chatOver, setChatOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -25,6 +25,7 @@ export const MediaBin: React.FC<Props> = ({ assets, busy, onClose, onChatFile })
     <>
       <div className="bin-head">
         <h2 id="bin">Kho meme &amp; SFX</h2>
+        <button type="button" className="icon fold" aria-label="Thu gọn Kho meme & SFX" title="Thu gọn kho" onClick={onFold}>◂</button>
         {onClose && <button type="button" className="icon bin-close" aria-label="Đóng kho" onClick={onClose}>✕</button>}
       </div>
       {onChatFile && (

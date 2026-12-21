@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import subprocess
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +88,51 @@ def fallback_word_timings(text: str, duration: float) -> list[dict[str, Any]]:
         result.append({"text": w, "start": round(start, 3), "end": round(end, 3)})
         cursor = end
     return result
+
+
+def align_words(text: str, speech: str | None, words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mốc từng từ của chữ HIỆN (`text`) khi giọng đọc lời khác (`speech`, `words` = mốc của lời đọc).
+
+    Từ giống nhau lấy đúng mốc của nó; cụm khác nhau ("10k" ↔ "mười nghìn") chia chung khoảng thời gian của cụm
+    lời đọc; chữ hiện mà không đọc (emoji, ký hiệu) đi chung với từ đứng trước.
+    """
+    if not speech or not words:
+        return words
+    shown = _tokenize(text)
+
+    def norm(w: str) -> str:
+        return re.sub(r"\W+", "", w).lower() or w
+
+    # [các từ hiện, bắt đầu, kết thúc]
+    groups: list[tuple[list[str], float, float]] = []
+    pending: list[str] = []  # chữ không đọc ở ngay đầu → gộp vào cụm đầu tiên
+    lead: float | None = None  # lời đọc thêm ở ngay đầu → cụm đầu tiên bắt đầu từ đó
+    ops = SequenceMatcher(None, [norm(w) for w in shown], [norm(w["text"]) for w in words], autojunk=False).get_opcodes()
+    for op, i1, i2, j1, j2 in ops:
+        if op == "delete":
+            if groups:
+                groups[-1][0].extend(shown[i1:i2])
+            else:
+                pending = shown[i1:i2]
+        elif op == "insert":
+            if groups:
+                toks, start, _ = groups[-1]
+                groups[-1] = (toks, start, words[j2 - 1]["end"])
+            else:
+                lead = words[j1]["start"]
+        else:
+            # "equal": từng từ một cụm; "replace": cả đoạn một cụm
+            spans = [(i, i + 1, j, j + 1) for i, j in zip(range(i1, i2), range(j1, j2))] if op == "equal" else [(i1, i2, j1, j2)]
+            for a, b, c, d in spans:
+                start = words[c]["start"] if lead is None else lead
+                groups.append((pending + shown[a:b], start, words[d - 1]["end"]))
+                pending, lead = [], None
+    out: list[dict[str, Any]] = []
+    for toks, start, end in groups:
+        for w in fallback_word_timings(" ".join(toks), end - start) or [{"text": t, "start": 0.0, "end": 0.0} for t in toks]:
+            out.append({"text": w["text"], "start": round(start + w["start"], 3), "end": round(start + w["end"], 3)})
+    # Chữ hiện không có từ nào được đọc (hiếm) → chia đều cả đoạn
+    return out or fallback_word_timings(text, words[-1]["end"])
 
 
 def words_source(text: str, boundaries: list[dict[str, float]]) -> str:
@@ -271,4 +317,12 @@ if __name__ == "__main__":
     # Xuống dòng chỉ để hiện: cùng khoá cache với bản một dòng (không phải tạo giọng lại)
     assert cache_key("a b\n\n1. c", "V") == cache_key("a b 1. c", "V") != cache_key("a b 1. d", "V")
     assert cache_key("a b", "V") == hashlib.sha256(b"V\na b").hexdigest()[:16]  # khoá cũ không đổi
+    # Lời đọc khác chữ hiện: giữ chữ hiện, mốc theo lời đọc
+    spoken = "không được mười nghìn đâu nha"
+    w = [{"text": t, "start": float(i), "end": float(i + 1)} for i, t in enumerate(spoken.split())]
+    got = [(x["text"], x["start"], x["end"]) for x in align_words("ko được 10k 😂 đâu", spoken, w)]
+    assert got == [("ko", 0.0, 1.0), ("được", 1.0, 2.0), ("10k", 2.0, 3.5), ("😂", 3.5, 4.0), ("đâu", 4.0, 6.0)], got
+    assert align_words("a b", None, w) is w
+    assert [x["text"] for x in align_words("1 2", "một hai", w[:2])] == ["1", "2"]
+    assert [x["text"] for x in align_words("😂 ok nha", "ok nha", [{"text": "ok", "start": 0.0, "end": 1.0}, {"text": "nha", "start": 1.0, "end": 2.0}])] == ["😂", "ok", "nha"]
     console.print("tts.py smoke ok")

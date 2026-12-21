@@ -27,6 +27,7 @@ type Props = {
   busy: boolean;
   onSegment: (seg: Segment) => void;
   log: (msg: string) => void;
+  onFold: () => void;
 };
 
 type Sel = { segId: string; kind: MediaKind; index: number };
@@ -77,7 +78,7 @@ function stackRows(items: { start: number; end: number }[]): number[] {
   return rows;
 }
 
-export const TimelineTracks: React.FC<Props> = ({ draft, busy, onSegment, log }) => {
+export const TimelineTracks: React.FC<Props> = ({ draft, busy, onSegment, log, onFold }) => {
   const [dropLane, setDropLane] = useState<"" | MediaKind>("");
   const [selected, setSelected] = useState<Sel | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -302,6 +303,7 @@ export const TimelineTracks: React.FC<Props> = ({ draft, busy, onSegment, log })
                 {z === 0 ? "Vừa" : `${z / 20}×`}
               </button>
             ))}
+            <button type="button" className="icon fold" aria-label="Thu gọn Timeline" title="Thu gọn Timeline" onClick={onFold}>▾</button>
           </div>
         </div>
         {/* luôn chiếm chỗ (kể cả khi chưa chọn) để track không nhảy xuống khi bấm khối */}

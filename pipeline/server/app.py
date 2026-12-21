@@ -1,6 +1,7 @@
 """Server API local cho app cấu hình (`remotion/app/`) — chỉ stdlib.
 
-Chạy: `python -m pipeline.server [--port 8765]` (bind 127.0.0.1). Vite proxy `/api` sang đây.
+Chạy: `python -m pipeline.server [--port 8765] [--reload]` (bind 127.0.0.1). Vite proxy `/api` sang đây.
+`--reload`: sửa file `pipeline/**/*.py` thì tự khởi động lại (xem `reload.py`).
 
 Endpoint:
   GET  /api/projects                    danh sách project + file đã render + job đang chạy + bài nguồn, thời lượng,
@@ -74,6 +75,8 @@ import asyncio
 import json
 import re
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -85,6 +88,7 @@ from pipeline.db import jobs as db_jobs
 from pipeline.db import posts as db_posts
 from pipeline.server.common import ApiError, _db_call, _int_id, _q_int
 from pipeline.server.jobs import Job, cancel_job, get_job, running_jobs
+from pipeline.server.reload import RESTART_CODE, Reloader
 from pipeline.voice import preview_voice
 from pipeline.server.routes import accounts, assetlib, chats, posts, projectmgr, projects, scrape_jobs, tiktok
 
@@ -237,6 +241,18 @@ ROUTES: list[tuple[str, str, int, Callable[[Req], Any]]] = [
 _COMPILED = [(m, re.compile(rf"^/api/{p}/?$"), code, fn) for m, p, code, fn in ROUTES]
 
 
+_active_requests = 0
+_active_lock = threading.Lock()
+
+
+def _busy_reason() -> str:
+    """Việc đang dở (job / request) để `--reload` chờ; rỗng = rảnh."""
+    jobs = running_jobs()
+    if jobs:
+        return ", ".join(f"{j.kind} {j.project} (job {j.id})" for j in jobs)
+    return f"{_active_requests} request" if _active_requests else ""
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "threads-video/1"
     protocol_version = "HTTP/1.1"
@@ -307,6 +323,16 @@ class Handler(BaseHTTPRequestHandler):
             return  # client đóng tab — job vẫn chạy tiếp
 
     def _dispatch(self, method: str) -> None:
+        global _active_requests
+        with _active_lock:
+            _active_requests += 1
+        try:
+            self._route(method)
+        finally:
+            with _active_lock:
+                _active_requests -= 1
+
+    def _route(self, method: str) -> None:
         parsed = urlparse(self.path)
         try:
             path_ok = False
@@ -345,9 +371,11 @@ class Handler(BaseHTTPRequestHandler):
         self._dispatch("DELETE")
 
 
-def main() -> None:
+def main(reloader: Reloader | None = None) -> None:
     parser = argparse.ArgumentParser(description="API local cho app cấu hình threads-video")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    # Xử lý trong __main__.py (trước khi import file này); khai báo ở đây để có trong --help
+    parser.add_argument("--reload", action="store_true", help="tự khởi động lại khi sửa pipeline/**/*.py")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
@@ -355,11 +383,18 @@ def main() -> None:
     httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     httpd.daemon_threads = True
     print(f"threads-video API: http://127.0.0.1:{args.port}/api (Ctrl+C để dừng)")
+    if reloader is not None:
+        reloader.start(httpd, _busy_reason)
     try:
         httpd.serve_forever()
+        # Chỉ tới đây khi reloader gọi shutdown(); chờ nốt việc chen vào ngay trước lúc ngừng nhận kết nối
+        while _busy_reason():
+            time.sleep(0.2)
     except KeyboardInterrupt:
         pass
     finally:
         for job in running_jobs():
             cancel_job(job)
         httpd.server_close()
+    if reloader is not None and reloader.restarting:
+        sys.exit(RESTART_CODE)

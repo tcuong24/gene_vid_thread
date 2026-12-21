@@ -147,10 +147,10 @@ export const ChatGroupPanel: React.FC<Props> = ({
                   <textarea
                     id={`ct-${selSeg.id}`} rows={2} maxLength={600} disabled={busy}
                     value={wantedSpeech(selSeg).text}
-                    onChange={(e) => onSegment(withSpeech(selSeg, e.target.value, wantedSpeech(selSeg).voice))}
+                    onChange={(e) => onSegment(withSpeech(selSeg, { text: e.target.value }))}
                   />
                   <VoicePicker label={`Giọng tin ${selB.n}`} value={wantedSpeech(selSeg).voice} disabled={busy}
-                    onChange={(v) => onSegment(withSpeech(selSeg, wantedSpeech(selSeg).text, v))} onError={onError} />
+                    onChange={(v) => onSegment(withSpeech(selSeg, { voice: v }))} onError={onError} />
                 </div>
               ) : (
                 <p className="muted small">

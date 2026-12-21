@@ -5,6 +5,8 @@
  *   npm run dev:studio     → server + Remotion Studio
  *   npm run dev:all        → server + app cấu hình + Remotion Studio (node run.js ở root gọi cái này)
  *
+ *   npm run dev:reload     → như npm run dev, sửa code Python thì API tự khởi động lại (cờ --reload, ghép được với target khác)
+ *
  * Không thêm thư viện (không dùng concurrently): spawn trực tiếp bằng node, gắn tiền tố log.
  * Một tiến trình thoát / Ctrl+C → dừng tiến trình còn lại (Windows: taskkill /T để dừng cả cây).
  * Đổi trình thông dịch Python bằng biến môi trường PYTHON (mặc định: python trên Windows, python3 nơi khác).
@@ -16,10 +18,12 @@ const remotionDir = path.join(__dirname, "..");
 const rootDir = path.join(remotionDir, "..");
 const isWin = process.platform === "win32";
 const python = process.env.PYTHON || (isWin ? "python" : "python3");
-const target = process.argv[2] || "app";
+const argv = process.argv.slice(2);
+const reload = argv.includes("--reload");
+const target = argv.find((a) => a !== "--reload") || "app";
 
 if (!["app", "studio", "all"].includes(target)) {
-  console.error(`Không biết "${target}". Dùng: node scripts/dev.js [app|studio|all]`);
+  console.error(`Không biết "${target}". Dùng: node scripts/dev.js [app|studio|all] [--reload]`);
   process.exit(1);
 }
 
@@ -49,7 +53,7 @@ const fronts = target === "all" ? [FRONTS.app, FRONTS.studio] : [FRONTS[target]]
 const procs = [
   {
     name: "server",
-    child: spawn(python, ["-m", "pipeline.server"], {
+    child: spawn(python, ["-m", "pipeline.server", ...(reload ? ["--reload"] : [])], {
       cwd: rootDir,
       env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" },
     }),
