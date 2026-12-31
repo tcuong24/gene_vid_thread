@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PlayerRef } from "@remotion/player";
-import { deleteChat, getChats, putChat, redoChat, replaceChatImage, uploadChat, type ChatPut } from "../api/chats";
+import { chatFromImage, deleteChat, getChats, putChat, redoChat, replaceChatImage, uploadChat, uploadProjectImage, type ChatPut } from "../api/chats";
 import { cancelJob, streamLog } from "../api/client";
 import {
   listAssets,
   listProjects,
   loadTimeline,
+  resetLayout,
   saveTemplate,
   saveTimeline,
   startBuild,
@@ -48,7 +49,7 @@ function restoreBumper(saved: Bumper | null | undefined, next: Bumper | null | u
   if (!next) return null;
   const sameSpeech = saved && cleanSpeech(saved.text, saved.speech) === cleanSpeech(next.text, next.speech);
   if (saved && saved.text === next.text.trim() && sameSpeech && saved.voice === next.voice) {
-    return { ...saved, speech: next.speech, display: next.display };
+    return { ...saved, speech: next.speech, display: next.display, enabled: next.enabled };
   }
   return next;
 }
@@ -234,7 +235,7 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
         append(`Đã lưu: ${Object.keys(changes).join(", ")}.${res.stale.length ? ` Cần tạo giọng: ${res.stale.join(", ")}.` : ""}`);
       }
       if (saveDefault) {
-        const sp = (b?: Bumper | null) => (b ? { text: b.text, speech: cleanSpeech(b.text, b.speech), voice: b.voice, display: b.display } : null);
+        const sp = (b?: Bumper | null) => (b ? { text: b.text, speech: cleanSpeech(b.text, b.speech), voice: b.voice, display: b.display, enabled: b.enabled !== false } : null);
         await saveTemplate({
           bg: draft.bg.endsWith(".gitkeep") ? null : draft.bg,
           music: draft.music ?? null,
@@ -285,6 +286,7 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
 
   const chatActions: ChatActions = {
     upload: (file, after) => void chatJob(`Đọc ảnh chat ${file.name}`, () => uploadChat(project, file, after)),
+    fromImage: (file, after) => void chatJob(`Đọc từng tin nhắn ${file.split("/").pop()}`, () => chatFromImage(project, file, after)),
     redo: (id) => void chatJob(`OCR lại ${id}`, () => redoChat(project, id)),
     replace: (id, file) => void chatJob(`Đổi ảnh ${id}`, () => replaceChatImage(project, id, file)),
     put: (id: string, body: ChatPut) => void (async () => {
@@ -319,6 +321,36 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
     })(),
   };
   const chatOnly = !!info && !info.has_input && !info.post_id;
+
+  /** Ảnh từ máy cho khối ảnh: tải vào projects/<p>/images/ (khối chỉ vào timeline khi Lưu) */
+  const uploadImage = async (file: File) => {
+    try {
+      const im = await uploadProjectImage(project, file);
+      append(`Đã tải ảnh ${file.name} (${im.width}×${im.height}).`);
+      return im;
+    } catch (e) {
+      append(`Lỗi tải ảnh: ${(e as Error).message}`);
+      return null;
+    }
+  };
+
+  /** "Xếp lại theo Chi tiết bài": bỏ thứ tự xếp tay + khối tự viết / ảnh, build lại */
+  const onResetLayout = async () => {
+    if (!project) return;
+    const lost = draft?.segments.filter((s) => s.kind === "text" || s.kind === "image").length ?? 0;
+    const ok = window.confirm(
+      `Xếp lại ${project} theo Chi tiết bài?\n\nThứ tự tự xếp, khung gom tay${lost ? ` và ${lost} khối lời tự viết / ảnh` : ""} sẽ bị bỏ` +
+        `${dirty ? ", phần sửa chưa lưu cũng mất" : ""}. Video được build lại (cần tạo giọng lại phần mới).`,
+    );
+    if (!ok) return;
+    try {
+      const job = await resetLayout(project);
+      append(`Xếp lại theo Chi tiết bài: job ${job.id} bắt đầu.`);
+      follow(job);
+    } catch (e) {
+      append(`Lỗi xếp lại: ${(e as Error).message}`);
+    }
+  };
 
   const listen = (partId: string) => {
     if (!draft) return;
@@ -447,8 +479,10 @@ export const Video: React.FC<{ go: (hash: string) => void; initialProject?: stri
         <div className="config-body">
           {!draft && <p className="pad muted">Chưa có timeline — bấm Build để tạo giọng.</p>}
           {draft && tab === "seg" && (
-            <SegmentsTab draft={draft} chats={chats} stale={stale} busy={locked} onSegment={onSegment} onListen={listen}
-              onRegenerate={(id) => void runTts(id)} onError={append} chat={chatActions} />
+            <SegmentsTab draft={draft} saved={saved} chats={chats} stale={stale} busy={locked} postId={info?.post_id ?? null}
+              onSegment={onSegment} onDraft={setDraft} onListen={listen}
+              onRegenerate={(id) => void runTts(id || undefined)} onUpload={uploadImage} onResetLayout={chatOnly ? null : () => void onResetLayout()}
+              onError={append} chat={chatActions} />
           )}
           {draft && tab === "look" && <LookTab look={look} onLook={onLook} anonymize={anon} onAnonymize={setAnon} />}
           {draft && tab === "audio" && <AudioTab draft={draft} assets={assets} onChange={onChange} />}

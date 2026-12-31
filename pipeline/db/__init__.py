@@ -27,12 +27,12 @@ from pipeline.db.repo import (
     upsert_tts,
 )
 from pipeline.db.avatars import avatar_paths
-from pipeline.db.comments import comment_rows, upsert_comments
+from pipeline.db.comments import comment_rows, segment_comment_id, set_comment_pick, upsert_comments
 from pipeline.db.parts import list_media, list_parts, set_part_excluded, upsert_media, upsert_parts
 from pipeline.db.sync import ASSET_KINDS, asset_kind, scan_assets, sync_timeline, upsert_asset
 
 __all__ = [
-    "avatar_paths", "comment_rows", "list_media", "list_parts", "set_part_excluded", "upsert_media", "upsert_parts",
+    "avatar_paths", "comment_rows", "segment_comment_id", "set_comment_pick", "list_media", "list_parts", "set_part_excluded", "upsert_media", "upsert_parts",
     "ASSET_KINDS", "DATA_DIR", "DB_PATH", "ROOT", "add_category", "asset_kind", "connect",
     "copy_project_row", "ensure_project", "find_post_for_project", "finish_run", "finish_scrape",
     "manual_picks", "migrate", "now_iso", "project_overview", "project_row", "project_runs", "rel",

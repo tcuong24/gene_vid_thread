@@ -39,9 +39,18 @@ async function sendImage(url: string, file: File): Promise<JobInfo & { chat_id?:
   return data as JobInfo & { chat_id?: string };
 }
 
-/** Thêm ảnh chat → job `ocr`; after = "start" | "end" | "seg_NN" (chèn sau đoạn đó) */
+/** Thêm ảnh chat → job `ocr`; after = "start" | "end" | "seg_NN" | "text_NN" | "img_NN" | "chat<k>" (chèn sau đó) */
 export const uploadChat = (project: string, file: File, after = "end") =>
   sendImage(`${pp(project)}/chats?after=${encodeURIComponent(after)}`, file);
+
+/** "Đọc từng tin nhắn" cho ảnh đã có trong project (`projects/<p>/images/...`) → job `ocr` */
+export const chatFromImage = (project: string, file: string, after = "end"): Promise<JobInfo & { chat_id?: string }> =>
+  api<JobInfo & { chat_id?: string }>(
+    `${pp(project)}/chats?after=${encodeURIComponent(after)}&from=${encodeURIComponent(file)}`, { method: "POST" });
+
+/** Ảnh từ máy cho khối ảnh → `projects/<p>/images/up_<n>.<ext>`; khối chỉ vào timeline khi lưu `layout` */
+export const uploadProjectImage = async (project: string, file: File) =>
+  (await sendImage(`${pp(project)}/images`, file)) as unknown as { file: string; width: number; height: number };
 
 /** Đổi ảnh cùng id (ảnh cũ vào thùng rác) rồi OCR lại, giữ id tin */
 export const replaceChatImage = (project: string, chatId: string, file: File) =>

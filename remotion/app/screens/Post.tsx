@@ -516,6 +516,12 @@ export const Post: React.FC<{ postId: number; go: (hash: string) => void }> = ({
                 <input id="proj" value={project} pattern="[A-Za-z0-9_\-]{1,64}" title="Chữ, số, _ và -"
                   onChange={(e) => setProject(e.target.value)} disabled={build.running} />
               </div>
+              {projects.data?.find((x) => x.name === project.trim())?.arranged && (
+                <p className="th-note">
+                  <b>{project.trim()}</b> đã được xếp tay ở tab Đoạn &amp; giọng: build lại giữ thứ tự đó — comment bạn chọn thêm
+                  vào cuối video, comment bỏ chọn bị bỏ khỏi video (mất meme/SFX của nó).
+                </p>
+              )}
               {picksDirty && (
                 <button type="button" className="pill" disabled={savingPicks || build.running} onClick={() => void savePicks()}>
                   {savingPicks ? "Đang lưu…" : "Lưu lựa chọn"}
@@ -523,7 +529,7 @@ export const Post: React.FC<{ postId: number; go: (hash: string) => void }> = ({
               )}
               {existing && (
                 <button type="button" className="pill outline" disabled={build.running || savingPicks} onClick={() => void rebuild()}
-                  title="Lọc lại theo lựa chọn rồi tạo giọng (meme/SFX gắn theo thứ tự đoạn)">
+                  title="Lọc lại theo lựa chọn rồi tạo giọng (meme/SFX đi theo đúng comment)">
                   Build lại {project.trim()}
                 </button>
               )}

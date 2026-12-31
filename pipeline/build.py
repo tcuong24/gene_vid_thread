@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from pipeline import db  # noqa: E402
+from pipeline.layout import assign_comment_ids, keep_order  # noqa: E402
 from pipeline.chat import apply_chats, chat_reserved_seconds, load_chats  # noqa: E402
 from pipeline.clean import clean_post_text  # noqa: E402
 from pipeline.thread import (  # noqa: E402
@@ -514,14 +515,17 @@ def _build(
                 "images": [i.model_dump() for i in p.images],
             }
         )
+    # Id comment gắn với comment (không theo vị trí) → meme / lời sửa / thứ tự xếp tay đi theo đúng comment
+    old = load_timeline(timeline_path)
+    comment_ids = assign_comment_ids(old, [(c["author"], c["text"]) for c in cleaned["comments"]])
     branch: str | None = None  # đoạn comment gốc gần nhất: các trả lời lồng ngay sau nó thuộc nhánh này
-    for i, c in enumerate(cleaned["comments"], start=1):
+    for cid, c in zip(comment_ids, cleaned["comments"]):
         is_reply = bool(c.get("reply")) and branch is not None
         if not is_reply:
-            branch = f"seg_{i:02d}"
+            branch = cid
         tts_items.append(
             {
-                "id": f"seg_{i:02d}",
+                "id": cid,
                 "kind": "comment",
                 "text": c["text"],
                 "author": c["author"],
@@ -537,7 +541,6 @@ def _build(
         raise typer.Exit(code=1)
 
     # Lời/giọng sửa tay ở app (override) còn khớp text gốc → đọc theo lời sửa
-    old = load_timeline(timeline_path)
     overrides: dict[str, Any] = {}
     for x in tts_items:
         ov = valid_override(old, x["id"], x["text"])
@@ -624,6 +627,9 @@ def _build(
     if old is None:
         _apply_template(new_timeline)
     merged = merge_preserve_manual(old, new_timeline)
+    if old is not None and old.arranged:
+        # Đã xếp tay ở tab Đoạn & giọng → giữ thứ tự cũ (khối tự thêm + ảnh chat đứng yên, comment mới vào cuối)
+        merged = keep_order(old, merged, warn=lambda m: console.print(f"[yellow]{m}[/yellow]", markup=True, highlight=False))
     merged = _with_chats(merged, old, project_name)
 
     # Intro/outro: tạo giọng nếu chưa có (hoặc file audio đã mất)
@@ -691,7 +697,7 @@ def _silent_result(path: Path) -> dict[str, Any]:
 
 def _with_chats(timeline: Timeline, old: Timeline | None, project_name: str) -> Timeline:
     """Chèn lại đoạn ảnh chat (chats.json) vào timeline vừa build, giữ audio/meme/sfx/override theo id."""
-    if old is not None:
+    if old is not None and not timeline.arranged:  # đã xếp tay: đoạn chat cũ đã nằm sẵn đúng chỗ (keep_order)
         timeline.segments += [s for s in old.segments if s.kind == "chat"]
     return apply_chats(
         timeline, load_chats(project_name), project_name,

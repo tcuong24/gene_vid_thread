@@ -233,6 +233,8 @@
   .player-empty { width: 100%; aspect-ratio: 9 / 16; border-radius: 12px; background: var(--fill); display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px; box-sizing: border-box; }
   .stale-tag { display: inline-block; align-self: flex-start; margin-top: 4px; padding: 1px 6px; border-radius: 4px; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 600; }
   .bumper { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line-soft); }
+  /* Intro/outro đang tắt: vẫn sửa được lời, chỉ làm mờ (trừ công tắc) */
+  .bumper.off > :not(.check) { opacity: 0.5; }
   .project-select { height: 32px !important; font-weight: 700; }
   .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); }
   .seg-list { margin: 0; padding: 0; list-style: none; }
@@ -244,6 +246,47 @@
   .seg-images { display: flex; gap: 6px; margin-top: 6px; overflow-x: auto; }
   .seg-images img { height: 64px; width: auto; border-radius: 6px; border: 1px solid var(--line); object-fit: cover; }
   .seg-ctrl { flex: 0 1 240px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  /* Tab Đoạn & giọng: danh sách khối tự xếp (spec 2026-12-21) */
+  .blk-top { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .blk-move { display: inline-flex; align-items: center; gap: 2px; }
+  .drag-handle { cursor: grab; padding: 0 4px; color: #9ca3af; font-size: 16px; user-select: none; }
+  .icon.xs { width: 22px; height: 22px; min-width: 22px; padding: 0; font-size: 12px; line-height: 1; }
+  .kind-pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  .kind-pill.k-post { background: #e0e7ff; color: #3730a3; }
+  .kind-pill.k-comment { background: #dcfce7; color: #166534; }
+  .kind-pill.k-text { background: #fef3c7; color: #92400e; }
+  .kind-pill.k-image { background: #fce7f3; color: #9d174d; }
+  .kind-pill.k-chat { background: #e0f2fe; color: #075985; }
+  .stale-tag.new-tag { background: #e0f2fe; color: #075985; }
+  .stale-tag.warn-tag { background: #fee2e2; color: #991b1b; }
+  .seg-row.in-frame { border-left: 4px solid #3b82f6; padding-left: 12px; }
+  .seg-row.in-frame.f1 { border-left-color: #8b5cf6; }
+  .seg-row.in-frame.f2 { border-left-color: #0ea5e9; }
+  .seg-row.in-frame.f3 { border-left-color: #6366f1; }
+  .seg-row.moving, .seg-chat-move.moving { opacity: 0.45; }
+  .seg-add { padding: 0 16px; min-height: 10px; }
+  .seg-add .add-btn { opacity: 0.35; font-size: 12px; }
+  .seg-add:hover .add-btn, .seg-add .add-btn:focus-visible { opacity: 1; }
+  .seg-add.move-over { min-height: 18px; background: #dbeafe; border-radius: 6px; }
+  .seg-add.open { padding: 8px 16px; background: var(--fill); }
+  .add-panel { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .add-images { display: flex; gap: 6px; overflow-x: auto; width: 100%; }
+  .add-img { padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; }
+  .add-img img, .add-thumb { height: 72px; width: auto; border-radius: 6px; display: block; }
+  .add-comments { list-style: none; margin: 0; padding: 0; width: 100%; max-height: 260px; overflow-y: auto; }
+  .add-comments li { padding: 4px 0; border-bottom: 1px solid var(--line-soft); }
+  .add-comments .link { text-align: left; }
+  .blk-thumb { max-height: 120px; max-width: 100%; border-radius: 8px; border: 1px solid var(--line); display: block; margin-bottom: 6px; }
+  .blk-menu { position: relative; }
+  .blk-menu > summary { list-style: none; cursor: pointer; padding: 0 8px; font-weight: 700; }
+  .blk-menu > summary::-webkit-details-marker { display: none; }
+  .blk-menu-list { position: absolute; right: 0; top: 100%; z-index: 5; display: flex; flex-direction: column; gap: 4px; min-width: 190px;
+    padding: 8px 10px; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,0.12); }
+  .blk-menu-list .danger { color: #b91c1c; }
+  .seg-note, .seg-undo, .seg-pickbar { padding: 8px 16px; background: #eff6ff; border-bottom: 1px solid var(--line-soft); }
+  .seg-undo { background: #fefce8; }
+  .pick-err { color: #b91c1c; font-weight: 600; }
+  .seg-chat-move { display: flex; align-items: center; gap: 8px; padding: 6px 16px 0; }
   .renders { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
   .renders li { display: flex; align-items: center; gap: 8px; }
   .timeline { padding: 0; }

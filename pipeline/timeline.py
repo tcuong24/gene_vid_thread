@@ -73,6 +73,10 @@ def clean_speech(text: str, speech: str | None) -> str | None:
     return speech.strip()
 
 
+# `Segment.frame` = FRAME_SOLO: đoạn đứng riêng, không gom khung (thiếu / None = tự động). Khớp FRAME_SOLO ở types.ts
+FRAME_SOLO = "-"
+
+
 def part_id(n: int) -> str:
     """Id đoạn của phần thứ n trong chuỗi bài: phần 1 = seg_00, phần n ≥ 2 = part_NN (ổn định, không theo vị trí)."""
     return "seg_00" if n == 1 else f"part_{n:02d}"
@@ -80,7 +84,7 @@ def part_id(n: int) -> str:
 
 class Segment(BaseModel):
     id: str
-    kind: Literal["post", "comment", "chat"]
+    kind: Literal["post", "comment", "chat", "text", "image"]  # text = lời tự viết, image = một ảnh một lời đọc
     author: str
     text: str
     audio: str  # đường dẫn tương đối từ public/
@@ -98,6 +102,9 @@ class Segment(BaseModel):
     images: list[ImageRef] = Field(default_factory=list)  # kind "post": ảnh của phần (hiện cùng câu cuối)
     avatar: str | None = None  # ảnh đại diện của `author`, relative public/; thiếu → hình người mặc định
     reply_to: str | None = None  # kind "comment": id đoạn comment gốc của nhánh (trả lời lồng, đứng liền sau nó)
+    image: ImageRef | None = None  # kind "image": ảnh hiện trong khung
+    # post / comment: None = gom khung tự động; FRAME_SOLO = đứng riêng; chuỗi khác = id khung (đoạn liền nhau cùng id)
+    frame: str | None = None
 
     @model_validator(mode="after")
     def _legacy_meme(self) -> "Segment":
@@ -127,10 +134,14 @@ class Style(BaseModel):
 
 
 class Bumper(BaseModel):
-    """Intro / outro: câu đọc riêng ngoài segment. audio rỗng + duration 0 = chưa tạo giọng."""
+    """Intro / outro: câu đọc riêng ngoài segment. audio rỗng + duration 0 = chưa tạo giọng.
+
+    `enabled = False`: tắt (giữ lời/giọng/audio để bật lại) — không phát, không tính thời lượng, không tạo giọng.
+    """
 
     text: str
     voice: str
+    enabled: bool = True
     display: Literal["big", "voice", "logo"] = "big"  # "logo" = màn logo kênh + câu đang đọc
     speech: str | None = None  # lời đọc riêng, khác chữ hiện; None → đọc `text`
     audio: str = ""
@@ -148,6 +159,7 @@ class Timeline(BaseModel):
     style: Style | None = None
     intro: Bumper | None = None
     outro: Bumper | None = None
+    arranged: bool = False  # người dùng đã xếp tay ở tab Đoạn & giọng → build giữ thứ tự đoạn
 
 
 # --- Input scrape schema ---
@@ -241,6 +253,7 @@ def merge_preserve_manual(old: Timeline | None, new: Timeline) -> Timeline:
     new.chat_gap = old.chat_gap
     new.intro = old.intro
     new.outro = old.outro
+    new.arranged = old.arranged
 
     old_by_id = {s.id: s for s in old.segments}
     for seg in new.segments:
@@ -253,6 +266,23 @@ def merge_preserve_manual(old: Timeline | None, new: Timeline) -> Timeline:
     return new
 
 
+# Đoạn ngắn hơn ngưỡng này phải khớp nguyên văn (comment ngắn khác nhau dễ trùng đầu: "Hài vl" / "Hài vl quá")
+_TRIM_MIN = 40
+
+
+def same_source(a: str, b: str) -> bool:
+    """Cùng một lời gốc, không kể khoảng trắng và độ dài bị cắt.
+
+    Bộ lọc cắt comment ~220 ký tự, chọn tay cắt ~600, thêm từ tab không cắt (`clean_text(max_chars=…)`, có thể kèm "…"):
+    bản ngắn là đầu của bản dài thì vẫn là comment đó.
+    """
+    x, y = " ".join(a.split()), " ".join(b.split())
+    if x == y:
+        return True
+    short, full = sorted((x.rstrip("…").rstrip(), y.rstrip("…").rstrip()), key=len)
+    return len(short) >= _TRIM_MIN and full.startswith(short)
+
+
 def valid_override(old: Timeline | None, seg_id: str, source_text: str) -> SegmentOverride | None:
     """Override của `seg_id` trong timeline cũ, chỉ khi `source` khớp text gốc mới (không kể khoảng trắng).
 
@@ -263,7 +293,7 @@ def valid_override(old: Timeline | None, seg_id: str, source_text: str) -> Segme
     for s in old.segments:
         if s.id == seg_id and s.override is not None:
             ov = s.override
-            if ov.source.split() != source_text.split():
+            if not same_source(ov.source, source_text):
                 return None
             # Chỉ khác khoảng trắng (bản cũ gộp xuống dòng) → vẫn là bài đó; chưa sửa lời thì lấy chữ mới
             text = source_text if ov.text == ov.source else ov.text
@@ -338,6 +368,7 @@ class SpeechText(BaseModel):
     voice: str
     speech: str | None = None  # lời đọc riêng (chỉnh tay cho TTS); None / rỗng → đọc `text`
     display: Literal["big", "voice", "logo"] = "big"  # chỉ dùng cho intro/outro
+    enabled: bool = True  # chỉ dùng cho intro/outro: False = tắt, vẫn giữ lời
 
 
 def _apply_bumper(old: Bumper | None, new: SpeechText | None) -> Bumper | None:
@@ -346,9 +377,19 @@ def _apply_bumper(old: Bumper | None, new: SpeechText | None) -> Bumper | None:
     text = new.text.strip()
     speech = clean_speech(text, new.speech)
     if old is not None and (old.text, old.speech, old.voice) == (text, speech, new.voice):
-        # Chỉ đổi cách hiển thị → giữ audio đã tạo
-        return old.model_copy(update={"display": new.display})
-    return Bumper(text=text, speech=speech, voice=new.voice, display=new.display)
+        # Chỉ đổi cách hiển thị / bật-tắt → giữ audio đã tạo
+        return old.model_copy(update={"display": new.display, "enabled": new.enabled})
+    return Bumper(text=text, speech=speech, voice=new.voice, display=new.display, enabled=new.enabled)
+
+
+def bumper_on(b: Bumper | None) -> bool:
+    """Intro/outro đang bật (có thể chưa có giọng)."""
+    return b is not None and b.enabled
+
+
+def bumper_plays(b: Bumper | None) -> bool:
+    """Intro/outro được phát: đang bật và đã có giọng. Khớp `hasVoice` trong remotion/src/types.ts."""
+    return bumper_on(b) and bool(b.audio) and b.duration > 0  # type: ignore[union-attr]
 
 
 def update_timeline_settings(
@@ -411,15 +452,15 @@ def update_timeline_settings(
 
 
 def stale_parts(timeline: Timeline) -> list[str]:
-    """Id cần tạo giọng: segment chưa có audio (khung nháp) hoặc override khác text/speech/voice; intro/outro chưa có audio."""
+    """Id cần tạo giọng: segment chưa có audio (khung nháp) hoặc override khác text/speech/voice; intro/outro bật mà chưa có audio."""
     out: list[str] = []
-    if timeline.intro is not None and (not timeline.intro.audio or timeline.intro.duration <= 0):
+    if bumper_on(timeline.intro) and not bumper_plays(timeline.intro):
         out.append("intro")
     for s in timeline.segments:
         ov = s.override
         if not s.audio or (ov is not None and (ov.text, ov.speech, ov.voice) != (s.text, s.speech, s.voice)):
             out.append(s.id)
-    if timeline.outro is not None and (not timeline.outro.audio or timeline.outro.duration <= 0):
+    if bumper_on(timeline.outro) and not bumper_plays(timeline.outro):
         out.append("outro")
     return out
 
@@ -429,17 +470,17 @@ LOGO_HOLD = 1.2
 
 
 def timeline_parts(timeline: Timeline) -> list[tuple[str, float]]:
-    """Các phần phát lần lượt: (id, duration). intro/outro chỉ tính khi đã có giọng.
+    """Các phần phát lần lượt: (id, duration). intro/outro chỉ tính khi đang bật và đã có giọng.
 
     Phải khớp `timelineParts` trong remotion/src/types.ts.
     """
     parts: list[tuple[str, float]] = []
-    if timeline.intro is not None and timeline.intro.audio and timeline.intro.duration > 0:
-        parts.append(("intro", timeline.intro.duration))
+    if bumper_plays(timeline.intro):
+        parts.append(("intro", timeline.intro.duration))  # type: ignore[union-attr]
     parts.extend((s.id, s.duration) for s in timeline.segments)
-    if timeline.outro is not None and timeline.outro.audio and timeline.outro.duration > 0:
-        hold = LOGO_HOLD if timeline.outro.display == "logo" else 0.0
-        parts.append(("outro", timeline.outro.duration + hold))
+    if bumper_plays(timeline.outro):
+        hold = LOGO_HOLD if timeline.outro.display == "logo" else 0.0  # type: ignore[union-attr]
+        parts.append(("outro", timeline.outro.duration + hold))  # type: ignore[union-attr]
     return parts
 
 
@@ -449,10 +490,10 @@ DEFAULT_CHAT_GAP = 0.15
 def _part_groups(timeline: Timeline) -> list[str | None]:
     """Nhóm ảnh chat của từng phần (cùng thứ tự `timeline_parts`); None = không phải đoạn chat."""
     out: list[str | None] = []
-    if timeline.intro is not None and timeline.intro.audio and timeline.intro.duration > 0:
+    if bumper_plays(timeline.intro):
         out.append(None)
     out.extend(s.chat.group if s.kind == "chat" and s.chat is not None else None for s in timeline.segments)
-    if timeline.outro is not None and timeline.outro.audio and timeline.outro.duration > 0:
+    if bumper_plays(timeline.outro):
         out.append(None)
     return out
 
@@ -508,6 +549,13 @@ if __name__ == "__main__":
     for display, hold in (("big", 0.0), ("logo", LOGO_HOLD)):
         end = sample.model_copy(update={"outro": Bumper(text="bye", voice="v", display=display, audio="o.mp3", duration=2.0)})
         assert abs(total_duration(end) - (4.0 + hold + 2 * sample.gap)) < 1e-9, (display, total_duration(end))
+    # Intro/outro tắt: không phát, không tính thời lượng, không cần tạo giọng
+    off = sample.model_copy(update={
+        "intro": sample.intro.model_copy(update={"enabled": False}),  # type: ignore[union-attr]
+        "outro": Bumper(text="bye", voice="v", enabled=False),
+    })
+    assert abs(total_duration(off) - 1.0) < 1e-9 and stale_parts(off) == [], (total_duration(off), stale_parts(off))
+    assert _apply_bumper(sample.intro, SpeechText(text="xin chào", voice="vi-VN-HoaiMyNeural", enabled=False)).audio  # type: ignore[union-attr]
     # Ảnh chat: chat_gap giữa 2 tin cùng ảnh, gap cho mọi cặp khác
     seg = lambda i, d: Segment(id=i, kind="post" if i == "seg_00" else "comment", author="a", text="x",  # noqa: E731
                                audio="a.mp3", duration=d)
@@ -563,4 +611,20 @@ if __name__ == "__main__":
     ov = valid_override(ov_tl("a 1. b", "a 1. b"), "seg_00", "a\n1. b")  # chỉ đổi giọng → lấy chữ có xuống dòng
     assert ov is not None and (ov.text, ov.voice) == ("a\n1. b", "V"), ov
     assert valid_override(ov_tl("lời sửa", "a 1. b"), "seg_00", "a\n1. c") is None
+    # Comment dài: bộ lọc cắt ~220 ký tự, chọn tay cắt ~600 → vẫn là comment đó, giữ lời sửa
+    sents = [f"Câu thứ {i} kể chuyện đi grab hôm qua." for i in range(30)]
+    short, longer = " ".join(sents[:5]), " ".join(sents[:15])
+    ov = valid_override(ov_tl("lời sửa", short), "seg_00", longer)
+    assert ov is not None and (ov.text, ov.source) == ("lời sửa", longer), ov
+    assert same_source(short, longer) and same_source("Đoạn đầu bị cắt ở khoảng trắng gần cuối câu…", "Đoạn đầu bị cắt ở khoảng trắng gần cuối câu nè")
+    assert not same_source("Hài vl", "Hài vl quá trời")  # comment ngắn khác nhau, không phải bị cắt
+    # Khối tự thêm (lời tự viết / ảnh), khung gom tay, cờ đã xếp tay
+    blk = Timeline.model_validate({"arranged": True, "segments": [
+        {"id": "text_01", "kind": "text", "author": "", "text": "Mở đầu", "audio": "", "duration": 1},
+        {"id": "img_01", "kind": "image", "author": "", "text": "Ảnh này", "audio": "", "duration": 1,
+         "image": {"file": "projects/p/images/up_1.jpg", "width": 800, "height": 600}},
+        {"id": "seg_01", "kind": "comment", "author": "a", "text": "x", "audio": "", "duration": 1, "frame": FRAME_SOLO}]})
+    assert blk.arranged and blk.segments[1].image is not None and blk.segments[1].image.width == 800
+    assert blk.segments[2].frame == "-" and blk.segments[0].frame is None
+    assert Timeline().arranged is False and Timeline.model_validate({"segments": []}).segments == []
     print(json.dumps(json.loads(sample.model_dump_json()), ensure_ascii=False, indent=2))

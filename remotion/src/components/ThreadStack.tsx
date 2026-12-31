@@ -158,7 +158,11 @@ export const ThreadStack: React.FC<{ group: ThreadGroup; look: Style; postAuthor
             const started = shown(info.stepOf[0] ?? info.rowStep);
             const done = shown(info.rowStep);
             const last = pi === group.parts.length - 1;
-            const isReply = branch && pi > 0;
+            // Thụt vào khi là trả lời lồng mà comment gốc nằm phía trên trong CÙNG khung (khung tay có thể không có gốc)
+            const isReply =
+              pi > 0 && seg.kind === "comment" && !!seg.reply_to && group.parts.slice(0, pi).some((x) => x.seg.id === seg.reply_to);
+            // Khung trộn (gom tay): mỗi dòng giữ cỡ chữ của loại nó (bài / comment)
+            const rowFont = seg.kind === "comment" ? look.font_size - 4 : look.font_size;
             const images = seg.images ?? [];
             return (
               <div
@@ -219,17 +223,17 @@ export const ThreadStack: React.FC<{ group: ThreadGroup; look: Style; postAuthor
                 </div>
 
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: Math.round(12 * unit), fontSize: Math.round(fontSize * 0.86) }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: Math.round(12 * unit), fontSize: Math.round(rowFont * 0.86) }}>
                     <span style={{ fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {displayName(seg.author, anonymize)}
                     </span>
-                    {branch && postAuthor && seg.author === postAuthor ? <AuthorBadge p={p} fontSize={fontSize} /> : null}
+                    {seg.kind === "comment" && postAuthor && seg.author === postAuthor ? <AuthorBadge p={p} fontSize={rowFont} /> : null}
                     <div style={{ flex: 1 }} />
                     <span style={{ fontSize: Math.round(fontSize * 0.9), letterSpacing: 2, lineHeight: 1 }}>···</span>
                   </div>
 
                   {seg.text.trim() ? (
-                    <div style={{ marginTop: Math.round(8 * unit), fontSize, lineHeight: 1.42, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                    <div style={{ marginTop: Math.round(8 * unit), fontSize: rowFont, lineHeight: 1.42, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
                       {info.spans.length === 0
                         ? seg.text.trim()
                         : info.spans.map((sp, si) => {

@@ -308,8 +308,8 @@ def redo_image(project: str, chat_id: str, log: Callable[[str], None] = print) -
 def cmd_run(project: str, image: Path,
             after: str = typer.Option("end", "--after", help="start | end | seg_NN | chat<k> (ngay sau ảnh đó)")) -> None:
     """Thêm ảnh chat vào project (tạo project trống nếu chưa có)."""
-    if not (after in ("start", "end") or __import__("re").fullmatch(r"seg_\d{2,}|chat\d+", after)):
-        typer.echo("--after phải là start | end | seg_NN | chat<k>", err=True)
+    if not (after in ("start", "end") or __import__("re").fullmatch(r"(?:seg|text|img)_\d{2,}|chat\d+", after)):
+        typer.echo("--after phải là start | end | seg_NN | text_NN | img_NN | chat<k>", err=True)
         raise typer.Exit(2)
     try:
         run_image(project, image, after)

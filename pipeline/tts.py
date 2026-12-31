@@ -90,6 +90,153 @@ def fallback_word_timings(text: str, duration: float) -> list[dict[str, Any]]:
     return result
 
 
+# --- Mốc từ theo chỗ ngắt nghỉ thật trong audio (giọng không trả mốc từng từ, vd. VieNeu) ---
+
+PACE_VERSION = 1  # ghi vào meta cache; cache cũ (chia đều theo ký tự) được tính lại khi đọc
+PAUSE_DB = -35  # dưới mức này coi là lặng
+PAUSE_MIN = 0.12  # lặng ngắn hơn (giây) không tính là chỗ nghỉ
+_STRONG_END = re.compile(r"[.!?…]+[\"'”’)\]]*$")
+_WEAK_END = re.compile(r"[,;:–—]+[\"'”’)\]]*$")
+
+
+def detect_pauses(audio_path: Path) -> list[tuple[float, float]]:
+    """Các khoảng lặng (bắt đầu, kết thúc) trong audio bằng ffmpeg silencedetect."""
+    cmd = [
+        require_ffmpeg(), "-hide_banner", "-nostats", "-i", str(audio_path),
+        "-af", f"silencedetect=noise={PAUSE_DB}dB:d={PAUSE_MIN}", "-f", "null", "-",
+    ]
+    log = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stderr
+    out: list[tuple[float, float]] = []
+    start: float | None = None
+    for kind, val in re.findall(r"silence_(start|end): (-?[\d.]+)", log):
+        if kind == "start":
+            start = max(0.0, float(val))
+        elif start is not None:
+            out.append((start, float(val)))
+            start = None
+    if start is not None:  # lặng tới hết file
+        out.append((start, float("inf")))
+    return out
+
+
+def _weight(word: str) -> float:
+    """Độ dài đọc ước lượng của một từ: số chữ cái + 2 (mỗi tiếng có thời gian nền, dấu câu không tính)."""
+    return len(re.sub(r"\W+", "", word)) + 2
+
+
+def paced_word_timings(text: str, duration: float, pauses: list[tuple[float, float]]) -> list[dict[str, Any]]:
+    """Mốc từng từ khi giọng không trả mốc: neo dấu câu vào chỗ nghỉ thật, phần còn lại chia theo độ dài từ.
+
+    - Bỏ lặng đầu / cuối file; chỗ nghỉ ở giữa được ghép (giữ thứ tự) với dấu câu gần nó nhất
+      (quy hoạch động trên "thời gian có tiếng", tức đã trừ các chỗ nghỉ).
+    - Mỗi cụm giữa hai neo chia theo `_weight` trên thời gian có tiếng của cụm; chỗ nghỉ không ghép được
+      (lấy hơi giữa câu) không tính giờ cho từ nào.
+    - Từ có thể không liền nhau: giữa hai từ là chỗ nghỉ (phụ đề giữ từ trước đó).
+    """
+    words = _tokenize(text)
+    if not words or duration <= 0:
+        return []
+    lo, hi = 0.0, duration
+    inner: list[tuple[float, float]] = []
+    for s, e in pauses:
+        if s <= 0.05:
+            lo = max(lo, min(e, duration))
+        elif e >= duration - 0.05:
+            hi = min(hi, s)
+        else:
+            inner.append((s, e))
+    if hi - lo < 0.2 * len(words) ** 0.5:  # dò lặng hỏng (file gần như im) → chia đều như cũ
+        return fallback_word_timings(text, duration)
+    inner = [(s, e) for s, e in inner if lo < s and e < hi]
+
+    weights = [_weight(w) for w in words]
+    total_w = sum(weights)
+    voiced_total = (hi - lo) - sum(e - s for s, e in inner)
+
+    # Vị trí (theo thời gian có tiếng) của chỗ nghỉ và của ranh giới sau mỗi từ có dấu câu
+    pause_v: list[float] = []
+    acc = 0.0
+    prev = lo
+    for s, e in inner:
+        acc += s - prev
+        pause_v.append(acc)
+        prev = e
+    bounds: list[tuple[int, float, float]] = []  # (chỉ số từ cuối cụm, vị trí, giá bỏ qua)
+    cum = 0.0
+    for i, w in enumerate(words[:-1]):
+        cum += weights[i]
+        skip = 0.3 if _STRONG_END.search(w) else 0.1 if _WEAK_END.search(w) else None
+        if skip is not None:
+            bounds.append((i, cum / total_w * voiced_total, skip))
+
+    # dp[p][b]: giá nhỏ nhất khi đã xét p chỗ nghỉ đầu và b ranh giới đầu
+    skip_pause = 0.8
+    n_p, n_b = len(inner), len(bounds)
+    inf = float("inf")
+    dp = [[inf] * (n_b + 1) for _ in range(n_p + 1)]
+    back: list[list[str]] = [[""] * (n_b + 1) for _ in range(n_p + 1)]
+    dp[0][0] = 0.0
+    for p in range(n_p + 1):
+        for b in range(n_b + 1):
+            cur = dp[p][b]
+            if cur == inf:
+                continue
+            if p < n_p and cur + skip_pause < dp[p + 1][b]:
+                dp[p + 1][b], back[p + 1][b] = cur + skip_pause, "p"
+            if b < n_b and cur + bounds[b][2] < dp[p][b + 1]:
+                dp[p][b + 1], back[p][b + 1] = cur + bounds[b][2], "b"
+            if p < n_p and b < n_b:
+                c = cur + abs(pause_v[p] - bounds[b][1])
+                if c < dp[p + 1][b + 1]:
+                    dp[p + 1][b + 1], back[p + 1][b + 1] = c, "m"
+    anchors: list[tuple[int, int]] = []  # (chỉ số từ cuối cụm, chỉ số chỗ nghỉ)
+    p, b = n_p, n_b
+    while p or b:
+        step = back[p][b]
+        if step == "m":
+            anchors.append((bounds[b - 1][0], p - 1))
+            p, b = p - 1, b - 1
+        elif step == "p":
+            p -= 1
+        else:
+            b -= 1
+    anchors.reverse()
+
+    result: list[dict[str, Any]] = []
+    first, t0 = 0, lo
+    for last, t1, nxt in [(i, inner[k][0], inner[k][1]) for i, k in anchors] + [(len(words) - 1, hi, hi)]:
+        gaps = [(s, e) for s, e in inner if t0 <= s and e <= t1]
+
+        def at(v: float, *, after: bool, t0: float = t0, gaps: list[tuple[float, float]] = gaps) -> float:
+            """Thời gian có tiếng v (tính từ t0) → giây thật; `after`: đúng mép chỗ nghỉ thì lấy sau nghỉ."""
+            t = t0 + v
+            for s, e in gaps:
+                if t > s or (after and t >= s):
+                    t += e - s
+            return t
+
+        chunk_w = sum(weights[first:last + 1])
+        span = (t1 - t0) - sum(e - s for s, e in gaps)
+        cw = 0.0
+        for i in range(first, last + 1):
+            start = at(cw / chunk_w * span, after=True)
+            cw += weights[i]
+            end = t1 if i == last else at(cw / chunk_w * span, after=False)
+            result.append({"text": words[i], "start": round(start, 3), "end": round(max(end, start), 3)})
+        first, t0 = last + 1, nxt
+    return result
+
+
+def pace_words(text: str, audio_path: Path, duration: float) -> list[dict[str, Any]]:
+    """`paced_word_timings` với chỗ nghỉ dò từ file; ffmpeg lỗi → chia đều theo ký tự như cũ."""
+    try:
+        pauses = detect_pauses(audio_path)
+    except (OSError, subprocess.CalledProcessError, RuntimeError) as exc:
+        console.print(f"[yellow]Không dò được chỗ nghỉ ({exc}) — chia mốc từ theo ký tự[/yellow]")
+        return fallback_word_timings(text, duration)
+    return paced_word_timings(text, duration, pauses)
+
+
 def align_words(text: str, speech: str | None, words: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Mốc từng từ của chữ HIỆN (`text`) khi giọng đọc lời khác (`speech`, `words` = mốc của lời đọc).
 
@@ -240,6 +387,11 @@ async def synthesize_one(
         meta = json.loads(cached_meta.read_text(encoding="utf-8"))
         # Cập nhật duration thật phòng chỉnh sửa file
         meta["duration"] = probe_duration(out_mp3)
+        if meta.get("words_source", "char_fallback") == "char_fallback" and meta.get("pace") != PACE_VERSION:
+            # Cache cũ chia mốc đều theo ký tự → tính lại theo chỗ nghỉ thật (không tạo giọng lại)
+            meta["words"] = pace_words(text, out_mp3, meta["duration"])
+            meta["pace"] = PACE_VERSION
+            cached_meta.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         return meta
 
     if voice.startswith(vieneu.PREFIX):
@@ -251,13 +403,15 @@ async def synthesize_one(
         cached_mp3.write_bytes(b"".join(audio_chunks))
     shutil.copy2(cached_mp3, out_mp3)
     duration = probe_duration(out_mp3)
-    words = _merge_boundaries_to_words(text, boundaries, duration)
+    source = words_source(text, boundaries)
+    words = _merge_boundaries_to_words(text, boundaries, duration) if source == "boundary" else pace_words(text, out_mp3, duration)
     meta = {
         "duration": duration,
         "words": words,
         "voice": voice,
         "text": text,
-        "words_source": words_source(text, boundaries),
+        "words_source": source,
+        "pace": PACE_VERSION,
     }
     cached_meta.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return meta
@@ -325,4 +479,12 @@ if __name__ == "__main__":
     assert align_words("a b", None, w) is w
     assert [x["text"] for x in align_words("1 2", "một hai", w[:2])] == ["1", "2"]
     assert [x["text"] for x in align_words("😂 ok nha", "ok nha", [{"text": "ok", "start": 0.0, "end": 1.0}, {"text": "nha", "start": 1.0, "end": 2.0}])] == ["😂", "ok", "nha"]
+    # Mốc theo chỗ nghỉ: dấu câu neo vào chỗ nghỉ thật, lặng đầu/cuối không tính, nghỉ lấy hơi không ghép
+    pw = paced_word_timings("aa bb, cc dd. ee ff", 10.0, [(0.0, 0.5), (3.0, 3.6), (6.4, 7.0), (8.0, 8.2), (9.5, 10.0)])
+    got = {w["text"]: (w["start"], w["end"]) for w in pw}
+    assert got["aa"][0] == 0.5 and got["bb,"][1] == 3.0 and got["cc"][0] == 3.6, got
+    assert got["dd."][1] == 6.4 and got["ee"][0] == 7.0 and got["ff"][1] == 9.5, got
+    assert all(not (8.0 < w["start"] < 8.2) for w in pw), pw  # không từ nào bắt đầu giữa chỗ lấy hơi
+    assert all(a["end"] <= b["start"] for a, b in zip(pw, pw[1:])), pw
+    assert paced_word_timings("a b", 2.0, []) == [{"text": "a", "start": 0.0, "end": 1.0}, {"text": "b", "start": 1.0, "end": 2.0}]
     console.print("tts.py smoke ok")

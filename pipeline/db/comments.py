@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 
 from pipeline.analyze import normalize_for_hash, text_hash
 from pipeline.db.core import now_iso
@@ -92,6 +92,30 @@ def comment_rows(conn: sqlite3.Connection, post_id: int) -> list[dict[str, Any]]
     return out
 
 
+def set_comment_pick(conn: sqlite3.Connection, comment_id: int, pick: Literal["include", "exclude"] | None) -> None:
+    """Chọn / loại tay một comment (thêm hoặc xoá ở tab Đoạn & giọng). Chọn thêm → xếp sau các comment đã chọn tay."""
+    rank = None
+    if pick == "include":
+        row = conn.execute(
+            """SELECT MAX(manual_rank) FROM comments
+               WHERE post_id = (SELECT post_id FROM comments WHERE id = ?) AND manual_pick = 'include'""",
+            (comment_id,),
+        ).fetchone()
+        rank = (row[0] or 0) + 1
+    conn.execute("UPDATE comments SET manual_pick = ?, manual_rank = ? WHERE id = ?", (pick, rank, comment_id))
+    conn.commit()
+
+
+def segment_comment_id(conn: sqlite3.Connection, project: str, seg_key: str) -> int | None:
+    """Comment gốc của đoạn `seg_key` (theo lần sync timeline gần nhất); None nếu không phải comment / không thấy."""
+    row = conn.execute(
+        """SELECT s.comment_id FROM segments s JOIN projects p ON p.id = s.project_id
+           WHERE p.name = ? AND s.seg_key = ?""",
+        (project, seg_key),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
 if __name__ == "__main__":
     # Smoke trên DB tạm (không đụng data/threads.db)
     import tempfile
@@ -125,5 +149,24 @@ if __name__ == "__main__":
         got = upsert_comments(conn, post_id=pid, scrape_id=None, comments=both)
         assert len(set(got)) == 3 and len(tree()) == 7
         assert upsert_comments(conn, post_id=pid, scrape_id=None, comments=both) == got
+        # Chọn / loại một comment từ tab Đoạn & giọng: chọn thêm xếp cuối danh sách chọn tay
+        c1, c2 = ids[0], ids[2]
+        set_comment_pick(conn, c1, "include")
+        set_comment_pick(conn, c2, "include")
+
+        def pick(cid: int) -> tuple[str | None, int | None]:
+            r = conn.execute("SELECT manual_pick, manual_rank FROM comments WHERE id = ?", (cid,)).fetchone()
+            return r[0], r[1]
+        assert pick(c1)[0] == "include" and pick(c2)[1] == (pick(c1)[1] or 0) + 1, (pick(c1), pick(c2))
+        set_comment_pick(conn, c1, "exclude")
+        assert pick(c1) == ("exclude", None)
+        # segments nhận khối text / image (migration 008); segment_comment_id đọc comment gốc của đoạn
+        from pipeline.db.repo import ensure_project
+        prj = ensure_project(conn, "tmp_p")
+        conn.execute("INSERT INTO segments (project_id, seg_key, kind, author, text) VALUES (?, 'text_01', 'text', '', 'x')", (prj,))
+        conn.execute("INSERT INTO segments (project_id, seg_key, kind, comment_id, author, text) VALUES (?, 'seg_01', 'comment', ?, 'c', 'hai')",
+                     (prj, c2))
+        assert segment_comment_id(conn, "tmp_p", "seg_01") == c2
+        assert segment_comment_id(conn, "tmp_p", "text_01") is None and segment_comment_id(conn, "tmp_p", "seg_09") is None
         conn.close()
     print("comments.py smoke ok")

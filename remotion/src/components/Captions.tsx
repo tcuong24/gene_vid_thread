@@ -49,14 +49,10 @@ export const Captions: React.FC<Props> = ({
   if (!words.length) return null;
   const small = pos === "top";
 
-  const activeIndex = words.findIndex((w) => t >= w.start && t < w.end);
-  // Nếu đã qua hết, highlight từ cuối
-  const highlight =
-    activeIndex >= 0
-      ? activeIndex
-      : t >= (words[words.length - 1]?.end ?? 0)
-        ? words.length - 1
-        : -1;
+  // Từ cuối cùng đã bắt đầu đọc. Từ có thể không liền nhau (chỗ nghỉ giữa câu, xem `paced_word_timings`
+  // trong pipeline/tts.py) → trong lúc nghỉ giữ từ vừa đọc; qua hết thì giữ từ cuối; chưa tới từ đầu → -1
+  let highlight = -1;
+  for (let i = 0; i < words.length && t >= words[i].start; i++) highlight = i;
 
   let start: number;
   let visible: Word[];

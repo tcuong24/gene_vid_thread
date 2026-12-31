@@ -257,7 +257,30 @@ def apply_chats(timeline: Timeline, chats: ChatsFile, project: str, *, chars_per
     used: set[str] = set()
     anchors: dict[str, str] = {}  # nhóm ảnh đã chèn → neo thực tế
     result = list(base)
-    for chat in chats.chats:
+    # Đã xếp tay: nhóm ảnh có sẵn trong timeline đứng yên ở chỗ tin đầu của nó (giữ chỗ bằng đoạn cũ), không theo neo
+    holders: dict[str, Segment] = {}
+    if tl.arranged:
+        want = {c.id for c in chats.chats}
+        result = []
+        for s in tl.segments:
+            if s.kind != "chat":
+                result.append(s)
+                continue
+            g = s.chat.group if s.chat is not None else s.id.rsplit("_", 1)[0]
+            if g in want and g not in holders:
+                holders[g] = s
+                result.append(s)
+    # Nhóm neo vào nhóm ảnh khác (`after = chat<k>`) xử lý sau nhóm đó (thứ tự chats.json giữ cho phần còn lại)
+    order: list[ChatImage] = []
+    pending = list(chats.chats)
+    while pending:
+        waiting = {c.id for c in pending}
+        ready = [c for c in pending if c.after not in waiting or c.after == c.id]
+        if not ready:  # neo vòng → giữ thứ tự file
+            ready = pending[:1]
+        order.append(ready[0])
+        pending.remove(ready[0])
+    for chat in order:
         crop_top = _crop_top(chat, keep_head)
         group: list[Segment] = []
         for n, text, ocr, side, bottom in spoken_units(chat, table):
@@ -293,9 +316,18 @@ def apply_chats(timeline: Timeline, chats: ChatsFile, project: str, *, chars_per
             group.append(seg)
         if not group:
             continue
+        if chat.id in holders:
+            at = next(i for i, s in enumerate(result) if s is holders[chat.id])
+            result[at:at + 1] = group
+            del holders[chat.id]
+            anchors[chat.id] = f"#{chat.id}"  # neo riêng: nhóm mới cùng neo không xếp sau nó
+            continue
         # Chỗ chèn: đầu / ngay sau đoạn neo (sau các nhóm đã chèn cùng neo) / cuối
+        group_at = [i for i, s in enumerate(result) if s.kind == "chat" and s.chat is not None and s.chat.group == chat.after]
         if chat.after == "start":
             idx, anchor_key = 0, "start"
+        elif group_at:  # neo là nhóm ảnh khác: ngay sau tin cuối của nhóm đó
+            idx, anchor_key = group_at[-1] + 1, chat.after
         elif chat.after != "end" and any(s.id == chat.after for s in result):
             idx, anchor_key = next(i for i, s in enumerate(result) if s.id == chat.after) + 1, chat.after
             if result[idx - 1].kind == "post":
@@ -321,6 +353,7 @@ def apply_chats(timeline: Timeline, chats: ChatsFile, project: str, *, chars_per
             idx += 1
         anchors[chat.id] = anchor_key
         result[idx:idx] = group
+    result = [s for s in result if not any(s is h for h in holders.values())]  # nhóm hết tin đọc
     for sid, old in old_chat.items():
         if sid not in used:
             lost = " (mất meme/sfx của nó)" if old.memes or old.sfx else ""
@@ -419,7 +452,7 @@ def apply_project(project: str, *, warn: Callable[[str], None] = print, sync_db:
     return tl
 
 
-def trash_chat(project: str, chat_id: str, *, warn: Callable[[str], None] = print) -> Path:
+def trash_chat(project: str, chat_id: str, *, warn: Callable[[str], None] = print, sync_db: bool = True) -> Path:
     """Xoá ảnh chat (không xoá hẳn, luật 7): chuyển `projects/<p>/chats/<id>.*` vào
     `data/trash/chats/<thời gian>__<project>__<id>/` kèm `entry.json` (mục chats.json cũ), bỏ mục khỏi chats.json,
     dựng lại timeline. Trả thư mục thùng rác.
@@ -448,7 +481,7 @@ def trash_chat(project: str, chat_id: str, *, warn: Callable[[str], None] = prin
             shutil.move(str(f), str(tdir / f.name))
     data.chats = [c for c in data.chats if c.id != chat_id]
     save_chats(project, data)
-    apply_project(project, warn=warn)
+    apply_project(project, warn=warn, sync_db=sync_db)
     return tdir
 
 
@@ -583,4 +616,20 @@ if __name__ == "__main__":
         assert got == ["seg_01", "seg_02", "seg_03", "chat1_01", "seg_04"], (anchor, got)
     got = [x.id for x in apply_chats(br, ChatsFile(chats=[img("chat1", "seg_01"), img("chat2", "seg_02")]), "p").segments]
     assert got == ["seg_01", "seg_02", "seg_03", "chat1_01", "chat2_01", "seg_04"], got
+    # Đã xếp tay: nhóm có sẵn đứng yên chỗ tin đầu (dù neo chỉ chỗ khác), nhóm mới theo neo, nhóm bị xoá thì bỏ
+    arr = Timeline(arranged=True, segments=[
+        Segment(id="seg_01", kind="comment", author="a", text="x", audio="a.mp3", duration=1.0),
+        Segment(id="chat1_01", kind="chat", author="L", text="cũ", audio="", duration=1.0),
+        Segment(id="seg_00", kind="post", author="a", text="b", audio="p.mp3", duration=1.0)])
+    got = [x.id for x in apply_chats(arr, ChatsFile(chats=[img("chat1", "seg_00"), img("chat2", "seg_00")]), "p",
+                                     warn=lambda _m: None).segments]
+    assert got == ["seg_01", "chat1_01", "seg_00", "chat2_01"], got
+    assert [x.id for x in apply_chats(arr, ChatsFile(chats=[]), "p", warn=lambda _m: None).segments] == ["seg_01", "seg_00"]
+    # Neo là một nhóm ảnh khác (`chat<k>`, do lưu xếp tay ghi): đặt ngay sau nhóm đó, kể cả khi nó đứng sau trong chats.json
+    two = Timeline(segments=[Segment(id=i, kind="comment", author="a", text="x", audio="a.mp3", duration=1.0)
+                             for i in ("seg_01", "seg_02")])
+    warns = []
+    got = [x.id for x in apply_chats(two, ChatsFile(chats=[img("chat2", "chat1"), img("chat1", "seg_01")]), "p",
+                                     warn=warns.append).segments]
+    assert got == ["seg_01", "chat1_01", "chat2_01", "seg_02"] and not warns, (got, warns)
     print("chat.py smoke ok")

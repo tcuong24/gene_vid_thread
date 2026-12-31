@@ -39,6 +39,8 @@ export type ProjectInfo = {
   renders: RenderFile[];
   job: JobInfo | null;
   post_id: number | null; // bài nguồn trong kho
+  /** đã xếp tay ở tab Đoạn & giọng: build giữ thứ tự, comment chọn thêm vào cuối */
+  arranged?: boolean;
   author: string | null;
   excerpt: string | null;
   updated: number; // mtime timeline.json (giây epoch)

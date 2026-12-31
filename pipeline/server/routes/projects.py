@@ -25,6 +25,7 @@ from pipeline.timeline import (
     Style,
     Timeline,
     load_timeline,
+    save_timeline,
     stale_parts,
     total_duration,
     update_timeline_settings,
@@ -120,6 +121,7 @@ def project_info(d: Path, overview: dict[str, dict[str, Any]]) -> dict[str, Any]
         "render_outdated": bool(tl_mtime and out_mp4.is_file() and tl_mtime > out_mp4.stat().st_mtime),
         "last_run": last_run,
         "chats": _chat_count(d),
+        "arranged": bool(tl and tl.arranged),  # đã xếp tay ở tab Đoạn & giọng (Chi tiết bài ghi chú)
     }
 
 
@@ -295,8 +297,10 @@ def save_timeline_settings(project: str, body: dict[str, Any]) -> dict[str, Any]
     """PUT /api/projects/<p>/timeline — chỉ các khoá có trong body được đổi.
 
     Khoá: bg, music {file, volume, duck?}, gap, style, media {seg: {memes[], sfx}} (body cũ {meme} vẫn nhận),
-    overrides {seg: {text, speech?, voice} | null}, intro / outro {text, speech?, voice, display} | null
-    (speech = lời đọc riêng cho TTS, null / rỗng → đọc text).
+    overrides {seg: {text, speech?, voice} | null}, intro / outro {text, speech?, voice, display, enabled?} | null
+    (speech = lời đọc riêng cho TTS, null / rỗng → đọc text),
+    layout [{id, frame?} | {new: text|image|comment, ...} | {copy}] = thứ tự đoạn mới, đoạn không nhắc tới = xoá
+    (`pipeline/layout.py::apply_layout`, áp TRƯỚC các khoá khác; media / overrides chỉ cho đoạn đã có).
     Trả {timeline, stale}: stale = phần cần "Tạo giọng" (POST .../tts).
     """
     path = project_dir(project) / "timeline.json"
@@ -326,15 +330,45 @@ def save_timeline_settings(project: str, body: dict[str, Any]) -> dict[str, Any]
     for name in ("intro", "outro"):
         if name in body:
             kwargs[name] = _parse_speech(body[name], name)
+    if "layout" in body and not isinstance(body["layout"], list):
+        raise ApiError(HTTPStatus.BAD_REQUEST, "layout phải là danh sách đoạn")
 
-    timeline = update_timeline_settings(path, **kwargs)
     conn = db.connect()
     try:
+        if "layout" in body:
+            from pipeline.layout import apply_layout
+
+            try:
+                apply_layout(project, body["layout"], conn=conn, warn=lambda _m: None)
+            except ValueError as exc:
+                raise ApiError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        timeline = update_timeline_settings(path, **kwargs) if kwargs or "layout" not in body else load_timeline(path)
         db.sync_timeline(conn, project)
     finally:
         conn.close()
+    assert timeline is not None
     _sync_public_blocking()
     return _timeline_response(timeline)
+
+
+def reset_layout(project: str) -> Job:
+    """POST /api/projects/<p>/timeline/reset-layout → bỏ thứ tự xếp tay (khối tự viết / ảnh, khung gom tay) rồi
+    build lại như nút Build (thứ tự theo Chi tiết bài). App hỏi xác nhận trước."""
+    path = project_dir(project) / "timeline.json"
+    current = load_timeline(path)
+    if current is None:
+        raise ApiError(HTTPStatus.NOT_FOUND, f"{project} chưa có timeline.json — build trước")
+    with _jobs_lock:
+        busy = _running_job(project)
+    if busy is not None:
+        raise ApiError(HTTPStatus.CONFLICT, f"{project} đang chạy {busy.kind}, thử lại sau khi xong")
+    # Kiểm điều kiện build TRƯỚC khi sửa timeline: project chỉ có ảnh chat không có Chi tiết bài để xếp lại
+    if _db_call(db.find_post_for_project, project) is None and not (project_dir(project) / "input.json").is_file():
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"{project} không có bài trong kho / input.json — không có gì để xếp lại")
+    current.arranged = False
+    current.segments = [s.model_copy(update={"frame": None}) for s in current.segments if s.kind not in ("text", "image")]
+    save_timeline(current, path)
+    return start_build(project, {})
 
 
 def start_tts(project: str, body: dict[str, Any]) -> Job:

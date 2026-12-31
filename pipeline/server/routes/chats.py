@@ -25,7 +25,10 @@ from pipeline.server.routes.projects import PROJECT_RE, VOICE_RE, _check_project
 MAX_IMAGE = 20 * 1024 * 1024
 CHUNK = 1024 * 1024
 EXTS = {"png", "jpg", "jpeg", "webp"}
-AFTER_RE = re.compile(r"^(start|end|seg_\d{2,}|chat\d{1,4})$")  # chat<k> = ngay sau ảnh đó
+# chat<k> = ngay sau ảnh đó; text_NN / img_NN = sau khối tự thêm (tab Đoạn & giọng, đã xếp tay)
+AFTER_RE = re.compile(r"^(start|end|seg_\d{2,}|text_\d{2,}|img_\d{2,}|chat\d{1,4})$")
+IMAGE_NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,120}\.(?:png|jpg|jpeg|webp)")
+UP_RE = re.compile(r"up_(\d{1,6})")
 CHAT_ID_RE = re.compile(r"^chat\d{1,4}$")
 
 
@@ -136,15 +139,34 @@ def upload_chat(handler: Any, project: str, qs: dict[str, list[str]]) -> dict[st
         raise
 
 
+def _project_image(project: str, file: str) -> tuple[bytes, str]:
+    """Ảnh đã có trong `projects/<p>/images/` (ảnh bài / ảnh tải lên) → (bytes, đuôi theo nội dung)."""
+    name = file.removeprefix(f"projects/{project}/images/")
+    if name == file or not IMAGE_NAME_RE.fullmatch(name):
+        raise _bad(f"Ảnh phải nằm trong projects/{project}/images/")
+    path = project_dir(project) / "images" / name
+    if not path.is_file():
+        raise _bad(f"Không thấy ảnh {file}", HTTPStatus.NOT_FOUND)
+    data = path.read_bytes()
+    kind = _image_kind(data[:16])
+    if kind is None:
+        raise _bad("Không phải ảnh (chỉ nhận png, jpg, webp)")
+    return data, kind
+
+
 def _upload(handler: Any, project: str, qs: dict[str, list[str]]) -> dict[str, Any]:
-    """POST /api/projects/<p>/chats?ext=&after= (body = bytes ảnh) → 202 job `ocr` (`pipeline.ocr run`)."""
+    """POST /api/projects/<p>/chats?ext=&after= (body = bytes ảnh) → 202 job `ocr` (`pipeline.ocr run`).
+
+    `?from=projects/<p>/images/<file>` thay cho body: đọc từng tin của ảnh đã có (ảnh bài → "Đọc từng tin nhắn").
+    """
     _existing(_check_project(project))
     _require_ocr()
     after = (qs.get("after") or ["end"])[0]
     if not AFTER_RE.match(after):
-        raise _bad("after phải là start, end, seg_NN hoặc chat<k>")
+        raise _bad("after phải là start, end, seg_NN, text_NN, img_NN hoặc chat<k>")
     _not_busy(project)
-    data, ext = _read_image(handler, qs)
+    src = (qs.get("from") or [""])[0]
+    data, ext = _project_image(project, src) if src else _read_image(handler, qs)
     cdir = project_dir(project) / "chats"
     with inline_job(project, "upload"):
         chats = chatmod.load_chats(project)
@@ -207,6 +229,33 @@ def _parse_put(body: dict[str, Any], c: chatmod.ChatImage) -> dict[str, Any]:
             changes[n] = ch
         upd["bubbles"] = changes
     return upd
+
+
+def upload_image(handler: Any, project: str, qs: dict[str, list[str]]) -> dict[str, Any]:
+    """POST /api/projects/<p>/images?ext= (body = bytes ảnh) → `projects/<p>/images/up_<n>.<ext>` cho khối ảnh
+    (tab Đoạn & giọng, "Ảnh từ máy"). Trả {file, width, height}; khối chỉ vào timeline khi lưu `layout`."""
+    from pipeline.layout import image_size
+
+    _existing(_check_project(project))
+    data, ext = _read_image(handler, qs)
+    import shutil
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:  # đo ảnh trước khi đưa vào project (ảnh hỏng không để lại file)
+        probe = Path(tmp) / f"in.{ext}"
+        probe.write_bytes(data)
+        try:
+            w, h = image_size(probe)
+        except ValueError as exc:
+            raise _bad(str(exc)) from exc
+        idir = project_dir(project) / "images"
+        with inline_job(project, "upload"):
+            idir.mkdir(parents=True, exist_ok=True)
+            n = max([0, *(int(m.group(1)) for f in idir.iterdir() if (m := UP_RE.fullmatch(f.stem)))]) + 1
+            dest = idir / f"up_{n}.{ext}"
+            shutil.move(str(probe), str(dest))
+    _sync_public_soft()
+    return {"file": f"projects/{project}/images/{dest.name}", "width": w, "height": h}
 
 
 def put_chat(project: str, chat_id: str, body: dict[str, Any]) -> dict[str, Any]:

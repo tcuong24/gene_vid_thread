@@ -11,7 +11,7 @@ import {
 } from "../../../src/types";
 import { chatGroups } from "../../../src/chatLayout";
 import { threadGroups } from "../../../src/threadLayout";
-import { baseName, segTitle } from "./draft";
+import { baseName, isNewId, segTitle } from "./draft";
 import { DRAG_MIME, type DragAsset, type MediaKind } from "./MediaBin";
 
 const MEME_DEFAULT_DUR = 2;
@@ -136,6 +136,11 @@ export const TimelineTracks: React.FC<Props> = ({ draft, busy, onSegment, log, o
     if (asset.kind !== kind || total <= 0 || segBlocks.length === 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const t = clamp((e.clientX - rect.left) / rect.width, 0, 1) * total;
+    // Khối chưa lưu chưa có id thật → meme/SFX gắn theo id sẽ lạc khi lưu
+    if (isNewId(placeAt(t, 0).hit.seg.id)) {
+      log("Khối mới chưa lưu — bấm Lưu timeline trước rồi hãy gắn meme / SFX vào nó.");
+      return;
+    }
     if (kind === "meme") {
       const { hit, at } = placeAt(t, MEME_DEFAULT_DUR);
       const seg = hit.seg;
@@ -392,14 +397,20 @@ export const TimelineTracks: React.FC<Props> = ({ draft, busy, onSegment, log, o
                 <span className="tl-label">Khung</span>
                 <div className="tl-track">
                   {/* khung chuỗi bài / nhánh comment: các đoạn liền nhau dùng chung một thẻ */}
-                  {threads.map((g) => (
-                    <div key={`thread-${g.startSec}`} className="block chatgroup threadgroup" title={g.kind === "post" ? `Bài viết · ${g.parts.length} phần` : `${segTitle(draft, g.parts[0].seg)} · ${g.parts.length - 1} trả lời`}
-                      style={{ left: pct(g.startSec), width: pct(g.endSec - g.startSec) }}>
-                      {g.kind === "post"
+                  {threads.map((g) => {
+                    // khung gom tay (tab Đoạn & giọng) có thể trộn bài + comment
+                    const label = g.frame !== null
+                      ? `🧩 Khung gom tay · ${g.parts.length} đoạn`
+                      : g.kind === "post"
                         ? `📝 Bài viết${g.parts.length > 1 ? ` · ${g.parts.length} phần` : ""}`
-                        : `💬 ${segTitle(draft, g.parts[0].seg)} · ${g.parts.length - 1} trả lời`}
-                    </div>
-                  ))}
+                        : `💬 ${segTitle(draft, g.parts[0].seg)} · ${g.parts.length - 1} trả lời`;
+                    return (
+                      <div key={`thread-${g.startSec}`} className="block chatgroup threadgroup" title={label}
+                        style={{ left: pct(g.startSec), width: pct(g.endSec - g.startSec) }}>
+                        {label}
+                      </div>
+                    );
+                  })}
                   {groups.map((g) => (
                     <div key={`${g.group}-${g.startSec}`} className="block chatgroup" title={`Ảnh chat ${g.group.replace(/^chat/, "")} · ${g.steps.length} tin`}
                       style={{ left: pct(g.startSec), width: pct(g.endSec - g.startSec) }}>

@@ -16,6 +16,7 @@ import { threadGroups } from "./threadLayout";
 import { BrandWatermark } from "./components/BrandLogo";
 import { Bumper } from "./components/Bumper";
 import { Captions } from "./components/Captions";
+import { ImageBlock } from "./components/ImageBlock";
 import { MemeOverlay } from "./components/MemeOverlay";
 import { MissingAsset, isMissingPath, warnMissing } from "./components/MissingAsset";
 import { ThreadsCard } from "./components/ThreadsCard";
@@ -43,6 +44,25 @@ const SegmentVisual: React.FC<{
   const memes = segmentMemes(segment);
   const below = memes.filter((m) => m.position !== "top");
   const over = memes.filter((m) => m.position === "top");
+  if (segment.kind === "image") return <ImageBlock seg={segment} look={look} />;
+  if (segment.kind === "text") {
+    // Lời tự viết: chữ to giữa màn như intro "big"; meme "Dưới thẻ" xuống phần dưới màn (chữ ở giữa)
+    return (
+      <AbsoluteFill>
+        <Bumper bumper={{ text: segment.text, voice: segment.voice ?? "", display: "big", audio: segment.audio, duration: segment.duration, words: segment.words }} />
+        {below.length > 0 ? (
+          <AbsoluteFill style={{ justifyContent: "flex-end", alignItems: "center", paddingBottom: 220, paddingInline: 44 }}>
+            {below.map((m, i) => (
+              <MemeOverlay key={`b${i}`} meme={m} inline />
+            ))}
+          </AbsoluteFill>
+        ) : null}
+        {over.map((m, i) => (
+          <MemeOverlay key={`o${i}`} meme={m} />
+        ))}
+      </AbsoluteFill>
+    );
+  }
   return (
     <AbsoluteFill>
       {stacked ? null : <AbsoluteFill
@@ -183,7 +203,7 @@ export const Video: React.FC<VideoProps> = ({ timeline, anonymize }) => {
           key={`thread-${g.startSec}`}
           from={Math.round(g.startSec * fps)}
           durationInFrames={Math.max(1, Math.round((g.endSec - g.startSec) * fps))}
-          name={g.kind === "post" ? "khung bài" : "khung nhánh comment"}
+          name={g.frame !== null ? "khung gom tay" : g.kind === "post" ? "khung bài" : "khung nhánh comment"}
         >
           <ThreadStack group={g} look={look} postAuthor={postAuthor} anonymize={anonymize} anim={chatAnim} />
         </Sequence>

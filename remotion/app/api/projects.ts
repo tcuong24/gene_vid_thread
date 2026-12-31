@@ -37,7 +37,7 @@ export const renderUrl = (project: string, file: string, v?: number): string =>
 export const listAssets = (): Promise<AssetLists> => api<AssetLists>("/assets");
 
 /** Lời + giọng người dùng nhập (override segment, intro, outro). `text` = chữ trên video; `speech` = lời đọc riêng (null → đọc `text`) */
-export type SpeechText = { text: string; speech?: string | null; voice: string; display?: "big" | "voice" | "logo" };
+export type SpeechText = { text: string; speech?: string | null; voice: string; display?: "big" | "voice" | "logo"; enabled?: boolean };
 
 /** Body PUT timeline — chỉ khoá có mặt mới bị đổi; server không đụng audio/duration/words */
 export type TimelineSettings = {
@@ -49,13 +49,27 @@ export type TimelineSettings = {
   overrides?: Record<string, SpeechText | null>;
   intro?: SpeechText | null;
   outro?: SpeechText | null;
+  /** Thứ tự đoạn mới (tab Đoạn & giọng); đoạn không nhắc tới = xoá. Server áp trước các khoá khác */
+  layout?: LayoutEntry[];
 };
+
+/** Một dòng của `layout` (khớp pipeline/layout.py): giữ đoạn cũ / khối mới / comment khác của bài / nhân đôi */
+export type LayoutEntry =
+  | { id: string; frame?: string | null }
+  | { new: "text"; text: string; voice: string }
+  | { new: "image"; file: string; text: string; voice: string }
+  | { new: "comment"; comment_id: number }
+  | { copy: string };
 
 /** stale = id cần "Tạo giọng" (seg_xx có lời/giọng sửa, intro/outro chưa có audio) */
 export type SavedTimeline = { timeline: Timeline; stale: string[] };
 
 export const saveTimeline = (project: string, settings: TimelineSettings): Promise<SavedTimeline> =>
   api<SavedTimeline>(`/projects/${encodeURIComponent(project)}/timeline`, { method: "PUT", body: settings });
+
+/** Bỏ thứ tự xếp tay (khối tự viết / ảnh, khung gom tay) rồi build lại theo Chi tiết bài → job `build` */
+export const resetLayout = (project: string): Promise<JobInfo> =>
+  api<JobInfo>(`/projects/${encodeURIComponent(project)}/timeline/reset-layout`, { method: "POST" });
 
 /** Job `tts`: không có seg → mọi phần stale; seg + fresh → tạo lại giọng (bỏ cache) */
 export const startTts = (project: string, opts: { seg?: string; fresh?: boolean } = {}): Promise<JobInfo> =>

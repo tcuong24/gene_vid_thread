@@ -50,9 +50,13 @@ export type ChatRef = {
 /** Ảnh trong bài/phần (chỉ để nhìn); file relative public/ */
 export type ImageRef = { file: string; width: number; height: number };
 
+/** `Segment.frame` = đứng riêng, không gom khung. Khớp FRAME_SOLO ở pipeline/timeline.py */
+export const FRAME_SOLO = "-";
+
 export type Segment = {
   id: string;
-  kind: "post" | "comment" | "chat";
+  /** text = lời tự viết (chữ to), image = một ảnh một lời đọc */
+  kind: "post" | "comment" | "chat" | "text" | "image";
   author: string;
   /** chữ HIỆN trên thẻ + phụ đề (`words` là các từ của chữ này) */
   text: string;
@@ -82,6 +86,10 @@ export type Segment = {
   avatar?: string | null;
   /** kind "comment": id đoạn comment gốc của nhánh (trả lời lồng, đứng liền sau nó); thiếu → comment thường */
   reply_to?: string | null;
+  /** kind "image": ảnh hiện trong khung */
+  image?: ImageRef | null;
+  /** post / comment: thiếu / null = gom khung tự động; FRAME_SOLO = đứng riêng; chuỗi khác = id khung (đoạn liền nhau) */
+  frame?: string | null;
 };
 
 /** Mọi meme của segment (gộp `meme` kiểu cũ vào đầu `memes`). */
@@ -118,6 +126,8 @@ export type Style = {
 export type Bumper = {
   text: string;
   voice: string;
+  /** false = tắt (giữ lời/giọng để bật lại): không phát, không tính thời lượng; thiếu → true */
+  enabled?: boolean;
   /** chữ lớn giữa màn | chỉ đọc | màn logo kênh + câu đang đọc */
   display: "big" | "voice" | "logo";
   /** lời đọc riêng, khác chữ hiện; thiếu → đọc `text` */
@@ -134,6 +144,8 @@ export type Timeline = {
   gap: number;
   /** nghỉ giữa 2 tin cùng một ảnh chat (0–2); thiếu → 0.15 */
   chat_gap?: number | null;
+  /** người dùng đã xếp tay ở tab Đoạn & giọng → build giữ thứ tự đoạn */
+  arranged?: boolean;
   segments: Segment[];
   style?: Style | null;
   intro?: Bumper | null;
@@ -173,7 +185,10 @@ export type TimelinePart =
   | { kind: "intro" | "outro"; id: "intro" | "outro"; duration: number; bumper: Bumper }
   | { kind: "segment"; id: string; duration: number; segment: Segment };
 
-const hasVoice = (b?: Bumper | null): b is Bumper => !!b && !!b.audio && b.duration > 0;
+/** Intro/outro đang bật (thiếu `enabled` → bật) — khớp `bumper_on` trong pipeline/timeline.py */
+export const bumperOn = (b?: Bumper | null): b is Bumper => !!b && b.enabled !== false;
+/** Đang bật và đã có giọng — khớp `bumper_plays` trong pipeline/timeline.py */
+const hasVoice = (b?: Bumper | null): b is Bumper => bumperOn(b) && !!b.audio && b.duration > 0;
 
 /** Màn logo ở cuối video giữ thêm chừng này giây sau khi đọc xong — khớp `LOGO_HOLD` trong pipeline/timeline.py */
 export const LOGO_HOLD = 1.2;

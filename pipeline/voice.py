@@ -65,6 +65,9 @@ async def synth_parts(
             shown, speech, voice = _wanted(seg)
         text = speech or shown  # lời đưa vào TTS
         if not text.strip():
+            if ids is None:  # lượt "mọi phần cần": khối để trống (vd. ảnh chưa viết lời) không chặn các phần khác
+                log(f"Bỏ qua {part_id}: chưa có lời đọc")
+                continue
             raise ValueError(f"{part_id}: lời đọc rỗng")
 
         log(f"TTS {part_id} ({voice}): {text[:60]}{'…' if len(text) > 60 else ''}")
@@ -124,10 +127,21 @@ async def preview_voice(voice: str) -> Path:
 
 
 def missing_bumper_audio(timeline: Timeline, root: Path) -> list[str]:
-    """Id intro/outro có ghi audio nhưng file mất (vd. copy project) — để build tạo lại."""
+    """Id intro/outro đang bật, có ghi audio nhưng file mất (vd. copy project) — để build tạo lại."""
     out: list[str] = []
     for part_id in BUMPER_IDS:
         b: Bumper | None = getattr(timeline, part_id)
-        if b is not None and b.audio and not (root / b.audio).is_file():
+        if b is not None and b.enabled and b.audio and not (root / b.audio).is_file():
             out.append(part_id)
     return out
+
+
+if __name__ == "__main__":
+    import asyncio
+
+    # Khối chưa có lời đọc (vd. ảnh để trống) không làm hỏng cả lượt "Tạo giọng" mọi phần cần: bỏ qua + báo
+    _tl = Timeline(segments=[Segment(id="img_01", kind="image", author="", text="", audio="", duration=2)])
+    _log: list[str] = []
+    assert asyncio.run(synth_parts(_tl, project="_smoke", log=_log.append)) == []
+    assert any("img_01" in m and "chưa có lời đọc" in m for m in _log), _log
+    print("voice.py smoke ok")

@@ -1,7 +1,7 @@
 import React from "react";
 import { VOICES } from "../../config";
 import { Field } from "../../ui";
-import type { Bumper, Timeline } from "../../../src/types";
+import { bumperOn, type Bumper, type Timeline } from "../../../src/types";
 import { withBumper } from "./draft";
 import { SpeechBox } from "./SpeechBox";
 import { VoicePicker } from "./VoicePicker";
@@ -31,8 +31,18 @@ const BumperField: React.FC<{
   const voice = bumper?.voice ?? VOICES[0];
   const display = bumper?.display ?? "big";
   const speech = bumper?.speech ?? null;
+  const on = bumperOn(bumper);
   return (
-    <div className="bumper">
+    <div className={`bumper${bumper && !on ? " off" : ""}`}>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={on}
+          disabled={busy || !bumper}
+          onChange={(e) => bumper && onSet(withBumper(bumper, { text: bumper.text, speech, voice, display, enabled: e.target.checked }))}
+        />
+        <span>{bumper ? `Có ${id} trong video` : `Có ${id} trong video (nhập câu bên dưới để bật)`}</span>
+      </label>
       <Field label={label} id={`b-${id}`} wide>
         <input
           id={`b-${id}`}
@@ -62,8 +72,10 @@ const BumperField: React.FC<{
       </div>
       {bumper && (
         <div className="row-inline small">
-          {stale ? <span className="stale-tag">cần tạo giọng</span> : <span className="muted">{bumper.duration.toFixed(1)}s</span>}
-          <button type="button" className="icon" aria-label={`Nghe ${label}`} disabled={stale} onClick={onListen}>▶</button>
+          {!on
+            ? <span className="muted">Đang tắt — không có trong video (giữ lời để bật lại)</span>
+            : stale ? <span className="stale-tag">cần tạo giọng</span> : <span className="muted">{bumper.duration.toFixed(1)}s</span>}
+          <button type="button" className="icon" aria-label={`Nghe ${label}`} disabled={stale || !bumper.audio || bumper.duration <= 0} onClick={onListen}>▶</button>
         </div>
       )}
     </div>
